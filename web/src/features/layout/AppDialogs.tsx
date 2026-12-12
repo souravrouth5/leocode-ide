@@ -1,7 +1,8 @@
+import { useEffect, useState } from "react"
 import { useStore } from "zustand"
 import { useStores } from "../../app/stores"
 import { PromptDialog } from "../../components/PromptDialog"
-import { RunSheet } from "../../components/RunSheet"
+import { RunSheet } from "../run/RunSheet"
 import { SettingsDialog } from "../../components/SettingsDialog"
 import { FindReplaceSheet } from "../../components/FindReplaceSheet"
 import { SearchPanel } from "../../components/SearchPanel"
@@ -9,12 +10,17 @@ import { ErrorSurfaces } from "../../errors/ErrorSurfaces"
 import { PaneBoundary } from "../../errors/PaneBoundary"
 import { describeProgress } from "../workspace/backupStore"
 import { DialogHost } from "../dialogs/DialogHost"
+import { DiagnosticsSheet } from "../diagnostics/DiagnosticsSheet"
 import { ConflictSheet } from "../git/ConflictSheet"
 import { DiffSheet } from "../git/DiffSheet"
 import { HostKeySheet } from "../git/HostKeySheet"
 import { RemoteSheet } from "../git/RemoteSheet"
 import { SshKeysSheet } from "../git/SshKeysSheet"
+import { resetOnboarding } from "../onboarding/onboarding"
 import { submitPrompt } from "../shell/promptActions"
+import { UpdatesCard } from "../update/UpdatesCard"
+import { RootWarningDialog } from "../root/RootWarningDialog"
+import { retryRoot } from "../root/retryRoot"
 
 /** All sheets/dialogs, wired to their stores. */
 export function AppDialogs({ version }: { version: string }) {
@@ -29,6 +35,13 @@ export function AppDialogs({ version }: { version: string }) {
   const storage = useStore(files, (state) => state.storage)
   const backupBusy = useStore(backup, (state) => state.busy)
   const backupStatus = useStore(backup, (state) => state.status)
+  const recentErrors = useStore(errors, (state) => state.recent)
+  const rootState = useStore(stores.root, (state) => state)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+
+  useEffect(() => {
+    stores.run.getState().bindRootStore?.(stores.root)
+  }, [stores.run, stores.root])
 
   const requestStoragePermission = () => {
     void files.getState().requestStoragePermission()
@@ -134,9 +147,11 @@ export function AppDialogs({ version }: { version: string }) {
           exitCode={runState?.exitCode ?? null}
           segments={runState?.segments ?? []}
           hint={runState?.hint}
+          rootLost={runState?.rootLost}
           onStop={() => run.getState().stop()}
           // Closing the sheet hides it; the process keeps running (W-12).
           onClose={() => run.getState().hide()}
+          onRetryRoot={() => void run.getState().runFile()}
         />
       </PaneBoundary>
 
@@ -164,6 +179,49 @@ export function AppDialogs({ version }: { version: string }) {
             shell.getState().setSettingsOpen(false)
             void git.getState().openRemotes()
           }}
+          onOpenDiagnostics={() => {
+            shell.getState().setSettingsOpen(false)
+            setDiagnosticsOpen(true)
+          }}
+          onShowOnboarding={() => {
+            shell.getState().setSettingsOpen(false)
+            resetOnboarding()
+            shell.getState().openOnboarding()
+          }}
+          updatesCard={<UpdatesCard version={version} />}
+          rootAvailable={rootState.available}
+          rootEnabled={rootState.enabled}
+          rootLoading={rootState.loading}
+          onRequestRoot={() => stores.root.getState().openWarning()}
+          onDisableRoot={async () => {
+            try {
+              await stores.root.getState().disableRoot()
+            } catch (err) {
+              stores.errors.getState().report(err, { context: "Disable root" })
+            }
+          }}
+        />
+      </PaneBoundary>
+
+      <PaneBoundary title="Root warning crashed">
+        <RootWarningDialog
+          open={rootState.warningOpen}
+          onClose={() => stores.root.getState().closeWarning()}
+          onConfirm={async () => {
+            await retryRoot(stores)
+          }}
+          loading={rootState.loading}
+        />
+      </PaneBoundary>
+
+      <PaneBoundary title="The diagnostics report crashed">
+        <DiagnosticsSheet
+          open={diagnosticsOpen}
+          onClose={() => setDiagnosticsOpen(false)}
+          bridge={bridge}
+          recentErrors={recentErrors}
+          version={version}
+          onNotice={(message) => notifications.getState().enqueue({ kind: "info", message })}
         />
       </PaneBoundary>
 

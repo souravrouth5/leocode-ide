@@ -11,6 +11,8 @@ import { createShellStore, type ShellState } from "../features/shell/shellStore"
 import { createFilesStore, type FilesState } from "../features/files/filesStore"
 import { createEditorStore, type EditorStore } from "../features/editor/editorStore"
 import { createRunStore, type RunStore } from "../features/run/runStore"
+import { createPythonStore, type PythonState } from "../features/python/pythonStore"
+import { createLanguageStore, type LanguageState } from "../features/language/languageStore"
 import {
   createWorkspaceStore,
   type WorkspaceState
@@ -26,6 +28,8 @@ import {
 import { createDialogStore, type DialogState } from "../features/dialogs/dialogStore"
 import { createBackupStore, type BackupState } from "../features/workspace/backupStore"
 import { createGitStore, type GitStore } from "../features/git/gitStore"
+import { createUpdateStore, type UpdateState } from "../features/update/updateStore"
+import { createRootStore, type RootStore } from "../features/root/rootStore"
 
 export interface AppStores {
   bridge: Bridge
@@ -35,6 +39,10 @@ export interface AppStores {
   shell: StoreApi<ShellState>
   files: StoreApi<FilesState>
   editor: EditorStore
+  /** Pluggable language providers and runtimes (Task 30). */
+  language: StoreApi<LanguageState>
+  /** Per-project venv, requirements and trust decisions (Task 26). */
+  python: StoreApi<PythonState>
   run: RunStore
   workspace: StoreApi<WorkspaceState>
   search: StoreApi<SearchState>
@@ -44,6 +52,10 @@ export interface AppStores {
   backup: StoreApi<BackupState>
   /** Git, SSH keys and host keys for the active workspace (Phase F). */
   git: GitStore
+  /** Signed self-update check and installer hand-off (Task 28). */
+  updates: StoreApi<UpdateState>
+  /** Root execution and privilege manager (Phase E, Tasks 17 & 18). */
+  root: RootStore
   /** Remove listeners the stores installed on `window` (W-26). */
   dispose(): void
 }
@@ -76,7 +88,20 @@ export function createAppStores(bridge: Bridge): AppStores {
     dialogs,
     workspaceId: () => workspace?.getState().activeId ?? null
   })
-  const run = createRunStore({ bridge, editor, notifications })
+  const language = createLanguageStore(bridge)
+  void language.getState().refresh()
+  const python = createPythonStore({ bridge, dialogs, notifications, errors })
+  const run = createRunStore({
+    bridge,
+    editor,
+    notifications,
+    python,
+    language,
+    workspaceRoot: () => {
+      const ws = workspace?.getState()
+      return ws?.workspaces.find((w) => w.id === ws.activeId)?.path ?? null
+    }
+  })
   workspace = createWorkspaceStore({
     bridge,
     files,
@@ -102,6 +127,9 @@ export function createAppStores(bridge: Bridge): AppStores {
     errors,
     dialogs
   })
+  const updates = createUpdateStore({ bridge, errors })
+  const root = createRootStore(bridge)
+  void root.getState().checkStatus()
 
   let disposed = false
   return {
@@ -112,6 +140,8 @@ export function createAppStores(bridge: Bridge): AppStores {
     shell,
     files,
     editor,
+    language,
+    python,
     run,
     workspace,
     search,
@@ -119,6 +149,8 @@ export function createAppStores(bridge: Bridge): AppStores {
     dialogs,
     backup,
     git,
+    updates,
+    root,
     dispose() {
       if (disposed) return
       disposed = true

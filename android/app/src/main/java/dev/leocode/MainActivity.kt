@@ -644,7 +644,8 @@ class MainActivity : ComponentActivity(), SafPort {
         val router = BridgeRouter(
             (application as LeoApp).graphOrThrow().json,
             listOf(
-                (application as LeoApp).graphOrThrow().appHandler(themePort()) { appInfo() },
+                (application as LeoApp).graphOrThrow()
+                    .appHandler(themePort(), { appInfo() }, ::shareText),
                 (application as LeoApp).graphOrThrow().fsHandler(),
                 (application as LeoApp).graphOrThrow().workspaceHandler(),
                 (application as LeoApp).graphOrThrow().draftHandler(),
@@ -653,6 +654,11 @@ class MainActivity : ComponentActivity(), SafPort {
                 (application as LeoApp).graphOrThrow().termHandler(),
                 (application as LeoApp).graphOrThrow().safHandler(this),
                 (application as LeoApp).graphOrThrow().runtimeHandler(),
+                (application as LeoApp).graphOrThrow().updateHandler(),
+                (application as LeoApp).graphOrThrow().trustHandler(),
+                (application as LeoApp).graphOrThrow().pythonHandler(),
+                (application as LeoApp).graphOrThrow().languageHandler(),
+                (application as LeoApp).graphOrThrow().rootHandler(),
                 (application as LeoApp).graphOrThrow().gitHandler(),
                 (application as LeoApp).graphOrThrow().sshHandler(),
                 (application as LeoApp).graphOrThrow().secretHandler()
@@ -1236,6 +1242,23 @@ class MainActivity : ComponentActivity(), SafPort {
 
     // ------------------------------------------------------------------ loading
 
+    /**
+     * `app.share` (Task 27): open the system share sheet with redacted text.
+     * The chooser starts the target Activity, so it returns immediately and the
+     * bridge's 10 s timeout never applies.
+     */
+    private fun shareText(text: String): Boolean {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "LeoCode diagnostics")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        return runCatching {
+            startActivity(Intent.createChooser(send, "Share diagnostics"))
+            true
+        }.getOrDefault(false)
+    }
+
     private fun currentAssetUrl(): String =
         DevServerConfig.buildPageUrl(START_URL, themeManager.mode, themeManager.effective())
 
@@ -1324,7 +1347,7 @@ internal object InsetsScript {
         "--inset-right" to rightPx,
         "--ime-bottom" to imeBottomPx
     ).joinToString(separator = "") { (name, value) ->
-        "document.documentElement.style.setProperty('$name','${pixels(value)}px');"
+        "if(document.documentElement&&document.documentElement.style)document.documentElement.style.setProperty('$name','${pixels(value)}px');"
     }
 
     /** Locale-independent fixed precision, one decimal place. */

@@ -1,5 +1,12 @@
-import { useState } from "react"
-import type { StorageInfo } from "../bridge"
+import { useEffect, useState } from "react"
+import type { ReactNode } from "react"
+import { useStores } from "../app/stores"
+import type { Bridge, StorageInfo } from "../bridge"
+import {
+  shouldShowPhantomOption,
+  applyPhantomLimit,
+  queryAndroidSdk
+} from "../features/root/phantom"
 import { FONT_FAMILIES, type UserSettings } from "../settings/userSettings"
 import {
   EDITOR_THEMES,
@@ -11,11 +18,31 @@ import {
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
+  ShieldIcon,
   SmartphoneIcon,
   SunIcon,
   TypeIcon
 } from "./Icons"
 import { Sheet } from "./Sheet"
+
+function useOptionalStores() {
+  try {
+    return useStores()
+  } catch {
+    return null
+  }
+}
+
+function useRootStoreState(stores: ReturnType<typeof useOptionalStores>) {
+  const root = stores?.root
+  const [state, setState] = useState(() => root?.getState() ?? null)
+  useEffect(() => {
+    if (!root) return
+    setState(root.getState())
+    return root.subscribe((next) => setState(next))
+  }, [root])
+  return state
+}
 
 interface Props {
   open: boolean
@@ -37,6 +64,24 @@ interface Props {
   /** Phase F: open the Git/SSH sheets from Settings. */
   onOpenSshKeys?: () => void
   onOpenRemotes?: () => void
+  /** Task 27: redacted support report and the first-run screens. */
+  onOpenDiagnostics?: () => void
+  onShowOnboarding?: () => void
+  /** Task 28: signed update check card, wired to the update store. */
+  updatesCard?: ReactNode
+  /** Phase E (Task 17): Root mode state and actions */
+  rootAvailable?: boolean
+  rootEnabled?: boolean
+  rootLoading?: boolean
+  onRequestRoot?: () => void
+  onDisableRoot?: () => void
+  /** Phase E (Task 10/R-09): Phantom limit support */
+  androidSdk?: number | null
+  bridge?: Bridge
+  rootLost?: boolean
+  onApplyPhantomSuccess?: (value: string) => void
+  onApplyPhantomError?: (error: unknown) => void
+  initialTab?: "editor" | "appearance" | "git" | "about" | "advanced"
 }
 
 export function SettingsDialog({
@@ -55,9 +100,83 @@ export function SettingsDialog({
   backupBusy = false,
   backupStatus = null,
   onOpenSshKeys,
-  onOpenRemotes
+  onOpenRemotes,
+  onOpenDiagnostics,
+  onShowOnboarding,
+  updatesCard,
+  rootAvailable = false,
+  rootEnabled = false,
+  rootLoading = false,
+  onRequestRoot,
+  onDisableRoot,
+  androidSdk,
+  bridge: bridgeProp,
+  rootLost: rootLostProp,
+  onApplyPhantomSuccess,
+  onApplyPhantomError,
+  initialTab = "editor"
 }: Props) {
-  const [activeTab, setActiveTab] = useState<"editor" | "appearance" | "git" | "about">("editor")
+  const [activeTab, setActiveTab] = useState<"editor" | "appearance" | "git" | "about" | "advanced">(initialTab)
+
+  const stores = useOptionalStores()
+  const rootStoreState = useRootStoreState(stores)
+  const isRootEnabled = rootEnabled ?? rootStoreState?.enabled ?? false
+  const isRootLost = rootLostProp ?? (rootStoreState ? rootStoreState.lastLost !== null : false)
+
+  const effectiveBridge = bridgeProp ?? stores?.bridge
+  const [detectedSdk, setDetectedSdk] = useState<number | null>(androidSdk ?? null)
+  const [confirmPhantomOpen, setConfirmPhantomOpen] = useState(false)
+  const [phantomApplying, setPhantomApplying] = useState(false)
+  const [phantomAppliedValue, setPhantomAppliedValue] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (androidSdk !== undefined) {
+      setDetectedSdk(androidSdk)
+      return
+    }
+    if (!effectiveBridge) {
+      setDetectedSdk(null)
+      return
+    }
+    let active = true
+    queryAndroidSdk(effectiveBridge).then((val) => {
+      if (active) setDetectedSdk(val)
+    })
+    return () => {
+      active = false
+    }
+  }, [androidSdk, effectiveBridge])
+
+  const showPhantomOption = shouldShowPhantomOption({
+    sdk: detectedSdk,
+    enabled: isRootEnabled,
+    lost: isRootLost
+  })
+
+  const handleApplyPhantom = async () => {
+    if (!effectiveBridge || phantomApplying) return
+    setPhantomApplying(true)
+    try {
+      const val = await applyPhantomLimit(effectiveBridge)
+      setPhantomAppliedValue(val || "2147483647")
+      setConfirmPhantomOpen(false)
+      if (stores?.notifications) {
+        stores.notifications.getState().enqueue({
+          kind: "success",
+          message: `Phantom-process limit applied: ${val || "2147483647"}`
+        })
+      }
+      onApplyPhantomSuccess?.(val)
+    } catch (err) {
+      setConfirmPhantomOpen(false)
+      if (stores?.errors) {
+        stores.errors.getState().report(err, { context: "Apply phantom limit" })
+      }
+      onApplyPhantomError?.(err)
+    } finally {
+      setPhantomApplying(false)
+    }
+  }
 
   const changeFontSize = (delta: number) => {
     const current = settings.fontSize
@@ -72,7 +191,7 @@ export function SettingsDialog({
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Settings">
+    <Sheet open={open} onClose={onClose} title="Settings" className="settings-sheet">
       <div className="settings-container">
         <div className="settings-nav-tabs">
           <button
@@ -101,7 +220,14 @@ export function SettingsDialog({
             onClick={() => setActiveTab("about")}
           >
             <CpuIcon size={16} />
-            <span>Environment</span>
+            <span>About</span>
+          </button>
+          <button
+            className={"settings-nav-btn" + (activeTab === "advanced" ? " active" : "")}
+            onClick={() => setActiveTab("advanced")}
+          >
+            <ShieldIcon size={16} />
+            <span>Advanced</span>
           </button>
         </div>
 
@@ -347,6 +473,8 @@ export function SettingsDialog({
 
         {activeTab === "about" && (
           <div className="settings-panel">
+            {updatesCard}
+
             <div className="settings-card">
               <label className="settings-card-label">Shared storage</label>
               <p className="guide-intro">
@@ -418,6 +546,25 @@ export function SettingsDialog({
             </div>
 
             <div className="settings-card">
+              <label className="settings-card-label">Diagnostics</label>
+              <p className="guide-intro">
+                Device, WebView, storage, runtimes and recent errors, with paths and
+                credentials removed. Copy it for a bug report or share it with your device's
+                share sheet.
+              </p>
+              {onOpenDiagnostics && (
+                <button className="btn primary full-width" onClick={onOpenDiagnostics}>
+                  <span>Open diagnostics</span>
+                </button>
+              )}
+              {onShowOnboarding && (
+                <button className="btn ghost full-width" onClick={onShowOnboarding}>
+                  <span>Show onboarding again</span>
+                </button>
+              )}
+            </div>
+
+            <div className="settings-card">
               <label className="settings-card-label">System Facts</label>
               <dl className="facts">
                 <dt>Bridge</dt>
@@ -450,12 +597,138 @@ export function SettingsDialog({
                   <strong>Rooted phones:</strong> keep more background children with
                   <code>device_config put activity_manager max_phantom_processes 2147483647</code>
                   (reverts on reboot).
+                  {showPhantomOption && (
+                    <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 10 }}>
+                      <button
+                        type="button"
+                        className="btn secondary"
+                        onClick={() => setConfirmPhantomOpen(true)}
+                        disabled={phantomApplying}
+                      >
+                        Apply until reboot
+                      </button>
+                      {phantomAppliedValue && (
+                        <span style={{ fontSize: 13, color: "var(--color-success, #22c55e)" }}>
+                          Applied ({phantomAppliedValue})
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </li>
               </ul>
             </div>
           </div>
         )}
+
+        {activeTab === "advanced" && (
+          <div className="settings-panel">
+            <div
+              className="settings-card"
+              style={{ cursor: rootAvailable && !rootLoading ? "pointer" : "default" }}
+              onClick={() => {
+                if (!rootAvailable || rootLoading) return
+                if (!rootEnabled) {
+                  onRequestRoot?.()
+                } else {
+                  onDisableRoot?.()
+                }
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <label className="settings-card-label" style={{ marginBottom: 4, cursor: "inherit" }}>Root Mode</label>
+                  <p style={{ margin: 0, fontSize: 13, color: "var(--color-fg-muted)" }}>
+                    {rootAvailable
+                      ? "Execute terminal sessions and run processes as superuser (root / UID 0)."
+                      : "Root is not available on this device."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={rootEnabled}
+                  aria-label="Root Mode"
+                  disabled={!rootAvailable || rootLoading}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (!rootEnabled) {
+                      onRequestRoot?.()
+                    } else {
+                      onDisableRoot?.()
+                    }
+                  }}
+                  style={{
+                    position: "relative",
+                    width: 48,
+                    height: 28,
+                    borderRadius: 14,
+                    border: "none",
+                    background: rootEnabled ? "var(--color-danger, #ef4444)" : "var(--color-bg-subtle, #333)",
+                    cursor: (!rootAvailable || rootLoading) ? "not-allowed" : "pointer",
+                    padding: 2,
+                    transition: "background 0.2s ease",
+                    flexShrink: 0,
+                    outline: "none"
+                  }}
+                >
+                  <span
+                    style={{
+                      display: "block",
+                      width: 24,
+                      height: 24,
+                      borderRadius: 12,
+                      background: "#fff",
+                      transform: rootEnabled ? "translateX(20px)" : "translateX(0)",
+                      transition: "transform 0.2s ease",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.3)"
+                    }}
+                  />
+                </button>
+              </div>
+              {rootEnabled && (
+                <div style={{ marginTop: 12, padding: "8px 12px", background: "rgba(239, 68, 68, 0.1)", border: "1px solid var(--color-danger, #ef4444)", borderRadius: 6, display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "var(--color-danger, #ef4444)", letterSpacing: 0.5 }}>ROOT ACTIVE</span>
+                  <span style={{ fontSize: 12, color: "var(--color-fg-muted)" }}>Terminal sessions and processes can execute as root.</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
+
+      {confirmPhantomOpen && (
+        <Sheet
+          open={confirmPhantomOpen}
+          onClose={() => setConfirmPhantomOpen(false)}
+          title="Phantom-process limit"
+          className="phantom-confirm-sheet"
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>
+              Raises Android&apos;s background child-process limit until the next reboot.
+              LeoCode runs this as root: <code>device_config put activity_manager max_phantom_processes 2147483647</code>.
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn ghost secondary-btn"
+                onClick={() => setConfirmPhantomOpen(false)}
+                disabled={phantomApplying}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={handleApplyPhantom}
+                disabled={phantomApplying}
+              >
+                {phantomApplying ? "Applying..." : "Apply"}
+              </button>
+            </div>
+          </div>
+        </Sheet>
+      )}
     </Sheet>
   )
 }

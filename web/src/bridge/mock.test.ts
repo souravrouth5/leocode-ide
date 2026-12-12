@@ -97,4 +97,50 @@ describe("MockBridge parity (W-36)", () => {
     const entry = (await bridge.list(".")).find((item) => item.name === "unicode.txt")
     expect(entry?.size).toBe(2)
   })
+
+  it("handles root mode disable and enforces E_ROOT_DENIED on root openTerminal", async () => {
+    const bridge = new MockBridge()
+    await bridge.rootRequest()
+    const statusBefore = await bridge.rootStatus()
+    expect(statusBefore.enabled).toBe(true)
+
+    let lostEvent: any = null
+    bridge.onRootLost((evt) => {
+      lostEvent = evt
+    })
+
+    let exited = false
+    const term = await bridge.openTerminal({
+      cwd: ".",
+      cols: 80,
+      rows: 24,
+      root: true,
+      onData: () => {},
+      onExit: () => {
+        exited = true
+      }
+    })
+    expect(term).not.toBeNull()
+    expect(term?.sessionId).toBeTruthy()
+
+    const statusAfter = await bridge.rootDisable()
+    expect(statusAfter.enabled).toBe(false)
+    expect((await bridge.rootStatus()).enabled).toBe(false)
+
+    // Root sessions exit through normal close; root.lost is NOT emitted on disable
+    expect(exited).toBe(true)
+    expect(lostEvent).toBeNull()
+
+    // After disable, root openTerminal rejects with E_ROOT_DENIED
+    await expect(
+      bridge.openTerminal({
+        cwd: ".",
+        cols: 80,
+        rows: 24,
+        root: true,
+        onData: () => {},
+        onExit: () => {}
+      })
+    ).rejects.toMatchObject({ code: "E_ROOT_DENIED" })
+  })
 })

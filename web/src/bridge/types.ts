@@ -28,6 +28,19 @@ import type {
   GitSyncReply as GeneratedGitSyncReply,
   GitSyncRequest,
   RuntimeProgress as GeneratedRuntimeProgress,
+  RuntimeCatalogEntry as GeneratedRuntimeCatalogEntry,
+  RuntimeResult as GeneratedRuntimeResult,
+  TrustRequest as GeneratedTrustRequest,
+  TrustReply as GeneratedTrustReply,
+  TrustRevokeRequest as GeneratedTrustRevokeRequest,
+  PythonProjectRequest as GeneratedPythonProjectRequest,
+  PythonStatusReply as GeneratedPythonStatusReply,
+  PythonVenvReply as GeneratedPythonVenvReply,
+  PythonRequirementsReply as GeneratedPythonRequirementsReply,
+  LanguageDescriptor,
+  LanguageListReply,
+  LanguagePlanRequest,
+  LanguagePlanReply,
   SafDocument as GeneratedSafDocument,
   SearchMatch as GeneratedSearchMatch,
   SecretSetRequest,
@@ -41,6 +54,12 @@ import type {
   SshKnownHostInfo as GeneratedSshKnownHostInfo,
   StorageInfo as GeneratedStorageInfo,
   TermInfo as GeneratedTermInfo,
+  RootStatusReply as GeneratedRootStatusReply,
+  RootRequestReply as GeneratedRootRequestReply,
+  RootLostEvent as GeneratedRootLostEvent,
+  UpdateCheckReply as GeneratedUpdateCheckReply,
+  UpdateProgress as GeneratedUpdateProgress,
+  UpdateResult as GeneratedUpdateResult,
   WorkspaceInfo as GeneratedWorkspaceInfo
 } from "./types.gen"
 import type { RequestOptions } from "./timeouts"
@@ -82,12 +101,16 @@ export type AppInfo = Omit<GeneratedAppInfo, "mode" | "theme"> & {
 export interface RunHandle {
   /** Ask the host to kill the process group. */
   cancel: () => void
+  /** Send UTF-8 text to the child's stdin pipe when started with `stdin: true`. */
+  write?: (data: string) => void
+  jobId?: string
 }
 
 export interface TerminalOptions {
   cwd: string
   cols: number
   rows: number
+  root?: boolean
   /** Call `done` after the data is rendered so the host's credit window works. */
   onData: (bytes: Uint8Array, done?: () => void) => void
   onExit: (code: number) => void
@@ -225,10 +248,59 @@ export type RuntimeInstallPhase =
   | "done"
 
 export type RuntimeInstallProgress = GeneratedRuntimeProgress
+export type RuntimeCatalogEntry = GeneratedRuntimeCatalogEntry
+export type RuntimeInstallResult = GeneratedRuntimeResult
 
 export interface RuntimeInstallHandle {
   cancel: () => void
 }
+
+// ------------------------------------------------------- updates (Task 28)
+
+export type UpdateCheck = GeneratedUpdateCheckReply
+export type UpdateProgress = GeneratedUpdateProgress
+export type UpdateResult = GeneratedUpdateResult
+
+export interface UpdateInstallHandle {
+  cancel: () => void
+}
+
+export interface UpdateInstallRequest {
+  url: string
+  sha256: string
+  size: number
+  versionCode: number
+}
+
+// ------------------------------------------------------- Python (Task 26)
+
+/** The actions a project trust decision can cover. */
+export type TrustAction = "script" | "pip" | "venv" | "git-hooks"
+
+export type TrustRequest = GeneratedTrustRequest
+export type TrustReply = GeneratedTrustReply
+export type TrustRevokeRequest = GeneratedTrustRevokeRequest
+export type PythonProjectRequest = GeneratedPythonProjectRequest
+export type PythonStatus = GeneratedPythonStatusReply
+export type PythonVenvResult = GeneratedPythonVenvReply
+export type PythonRequirementsResult = GeneratedPythonRequirementsReply
+
+// ----------------------------------------------------- Language (Task 30)
+
+export type { LanguageDescriptor, LanguageListReply, LanguagePlanRequest, LanguagePlanReply }
+
+/** `proc.run` environment overrides (allowlisted host-side), root mode, and interactive stdin. */
+export interface RunOptions extends RequestOptions {
+  env?: Record<string, string>
+  root?: boolean
+  stdin?: boolean
+}
+
+// -------------------------------------------------------- Root (Tasks 17–18)
+
+export type RootStatus = GeneratedRootStatusReply
+export type RootRequestResult = GeneratedRootRequestReply
+export type RootLostEvent = GeneratedRootLostEvent
 
 // ------------------------------------------------------------ Git (Tasks 21–23)
 
@@ -288,6 +360,10 @@ export interface GitStream {
 export interface Bridge {
   readonly mode: "mock" | "android"
   info(options?: RequestOptions): Promise<AppInfo>
+  /** Redacted support report for Settings › About › Diagnostics (Task 27). */
+  diagnostics(options?: RequestOptions): Promise<string>
+  /** Open the system share sheet with redacted text; false when unavailable. */
+  shareText(text: string, options?: RequestOptions): Promise<boolean>
   list(path: string, options?: RequestOptions): Promise<FileEntry[]>
   read(path: string, options?: RequestOptions): Promise<string>
   write(path: string, content: string, options?: RequestOptions): Promise<void>
@@ -353,7 +429,7 @@ export interface Bridge {
     cwd: string,
     onEvent: (event: ProcessEvent) => void,
     onStart?: (handle: RunHandle) => void,
-    options?: RequestOptions
+    options?: RunOptions
   ): Promise<number>
   getTheme(options?: RequestOptions): Promise<ThemeState>
   setTheme(mode: ThemeMode, options?: RequestOptions): Promise<ThemeState>
@@ -383,6 +459,71 @@ export interface Bridge {
     onStart?: (handle: RuntimeInstallHandle) => void,
     options?: RequestOptions
   ): Promise<void>
+  /** Reinstall an existing runtime; the old tree stays until the new one is healthy. */
+  repairRuntime?(
+    id: string,
+    onProgress: (progress: RuntimeInstallProgress) => void,
+    onStart?: (handle: RuntimeInstallHandle) => void,
+    options?: RequestOptions
+  ): Promise<void>
+  /** Bundled runtimes, their installed state and the rollback counter. */
+  catalogRuntimes?(options?: RequestOptions): Promise<RuntimeCatalogEntry[]>
+  /** Remove an installed runtime and its rollback counter. */
+  uninstallRuntime?(id: string, options?: RequestOptions): Promise<void>
+
+  // ------------------------------------------------------ trust (Task 26)
+  /** Whether this project already trusts [action] for the current files. */
+  trustCheck(request: TrustRequest, options?: RequestOptions): Promise<TrustReply>
+  /** Remember a decision for the current file fingerprint. */
+  trustGrant(request: TrustRequest, options?: RequestOptions): Promise<TrustReply>
+  trustRevoke(request: TrustRevokeRequest, options?: RequestOptions): Promise<TrustReply>
+
+  // ----------------------------------------------------- python (Task 26)
+  /** The active project's runtime, `.venv` and `requirements.txt` state. */
+  pythonStatus(
+    request?: PythonProjectRequest,
+    options?: RequestOptions
+  ): Promise<PythonStatus>
+  pythonCreateVenv(
+    request?: PythonProjectRequest,
+    options?: RequestOptions
+  ): Promise<PythonVenvResult>
+  pythonRemoveVenv(
+    request?: PythonProjectRequest,
+    options?: RequestOptions
+  ): Promise<PythonStatus>
+  /** Streams pip output; resolves after pip exits. */
+  pythonInstallRequirements(
+    request: PythonProjectRequest | undefined,
+    onLine: (line: string) => void,
+    options?: RequestOptions
+  ): Promise<PythonRequirementsResult>
+
+  // ---------------------------------------------------- language (Task 30)
+  /** List all registered language providers. */
+  languageList(options?: RequestOptions): Promise<LanguageListReply>
+  /** Build execution plan for running a script. */
+  languagePlan(request: LanguagePlanRequest, options?: RequestOptions): Promise<LanguagePlanReply>
+
+  // ------------------------------------------------------ updates (Task 28)
+  /**
+   * Fetch and verify the signed release manifest. Resolves with
+   * `available: false` when this build is current; rejects with
+   * `E_BAD_MANIFEST` when the signature does not match.
+   */
+  checkForUpdate?(options?: RequestOptions): Promise<UpdateCheck>
+  /**
+   * Download and verify the APK, then open Android's package installer.
+   * Progress streams through [onProgress]; the promise resolves once the
+   * installer has been opened (the user still confirms there).
+   */
+  installUpdate?(
+    request: UpdateInstallRequest,
+    onProgress: (progress: UpdateProgress) => void,
+    onStart?: (handle: UpdateInstallHandle) => void,
+    options?: RequestOptions
+  ): Promise<void>
+
   /** Device Storage & SAF capabilities */
   getStorageInfo?(options?: RequestOptions): Promise<StorageInfo>
   requestStoragePermission?(options?: RequestOptions): Promise<boolean>
@@ -493,6 +634,12 @@ export interface Bridge {
   secretsTokenDelete(host: string, options?: RequestOptions): Promise<void>
   /** Host keys only; a stored token value never crosses the bridge. */
   secretsTokenList(options?: RequestOptions): Promise<string[]>
+
+  // ------------------------------------------------------------------ root (Tasks 17–18)
+  rootStatus(options?: RequestOptions): Promise<RootStatus>
+  rootRequest(options?: RequestOptions): Promise<RootRequestResult>
+  rootDisable(options?: RequestOptions): Promise<RootStatus>
+  onRootLost?(listener: (event: RootLostEvent) => void): () => void
 }
 
 /**

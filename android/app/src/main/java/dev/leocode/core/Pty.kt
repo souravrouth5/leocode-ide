@@ -71,19 +71,83 @@ interface PtyProcess {
     fun destroy()
 }
 
-class PtySession private constructor(
-    private val descriptor: ParcelFileDescriptor,
-    override val pid: Int
+class PtySession internal constructor(
+    private val descriptor: ParcelFileDescriptor?,
+    override val pid: Int,
+    val isRoot: Boolean = false,
+    private val awaitRootPid: (() -> RootPid?)? = null,
+    private val onKillRoot: ((pid: Int, signal: Int) -> Unit)? = null,
+    private val isRootPidAlive: ((pid: Int, startTime: Long) -> Boolean)? = null,
+    private val onKillRootSession: ((sid: Int, signal: Int) -> Unit)? = null
 ) : PtyProcess {
+    data class RootPid(val pid: Int, val startTime: Long)
+
+    @Volatile
+    var rootPid: RootPid? = null
+
     companion object {
+        private const val SIGTERM = 15
+        private const val SIGKILL = 9
         private const val DESTROY_GRACE_MS = 1_500L
         private const val DESTROY_POLL_MS = 25L
+        private const val DESTROY_ROOT_GRACE_MS = 2_000L
+        private const val DESTROY_ROOT_POLL_MS = 200L
 
-        /** Opens an interactive `/system/bin/sh -i` in a new session/process group. */
-        fun openShell(cwd: String, env: Map<String, String>, rows: Int, cols: Int): PtySession? =
-            open("exec /system/bin/sh -i", cwd, env, rows, cols)
+        /** Opens an interactive `/system/bin/sh -i` or root shell in a new session/process group. */
+        fun openShell(
+            cwd: String,
+            env: Map<String, String>,
+            rows: Int,
+            cols: Int,
+            root: Boolean = false,
+            suPath: String? = null,
+            rootCommand: String? = null,
+            awaitRootPid: (() -> RootPid?)? = null,
+            onKillRoot: ((pid: Int, signal: Int) -> Unit)? = null,
+            isRootPidAlive: ((pid: Int, startTime: Long) -> Boolean)? = null,
+            onKillRootSession: ((sid: Int, signal: Int) -> Unit)? = null
+        ): PtySession? {
+            val cmd = if (root) {
+                rootCommand ?: "exec ${suPath ?: "/product/bin/su"}"
+            } else {
+                "exec /system/bin/sh -i"
+            }
+            val session = open(
+                cmd,
+                cwd,
+                env,
+                rows,
+                cols,
+                isRoot = root,
+                awaitRootPid = awaitRootPid,
+                onKillRoot = onKillRoot,
+                isRootPidAlive = isRootPidAlive,
+                onKillRootSession = onKillRootSession
+            ) ?: return null
 
-        fun open(cmd: String, cwd: String, env: Map<String, String>, rows: Int, cols: Int): PtySession? {
+            if (root && awaitRootPid != null) {
+                kotlin.concurrent.thread(isDaemon = true, name = "leocode-pty-rootpid-${session.pid}") {
+                    val rp = awaitRootPid()
+                    if (rp != null) {
+                        session.rootPid = rp
+                    }
+                }
+            }
+            return session
+        }
+
+        fun open(
+            cmd: String,
+            cwd: String,
+            env: Map<String, String>,
+            rows: Int,
+            cols: Int,
+            isRoot: Boolean = false,
+            awaitRootPid: (() -> RootPid?)? = null,
+            onKillRoot: ((pid: Int, signal: Int) -> Unit)? = null,
+            isRootPidAlive: ((pid: Int, startTime: Long) -> Boolean)? = null,
+            onKillRootSession: ((sid: Int, signal: Int) -> Unit)? = null
+        ): PtySession? {
             if (!NativePty.available()) return null
             val pairs = env.map { (k, v) -> "$k=$v" }.toTypedArray()
             val result = NativePty.createSubprocess(cmd, cwd, pairs, rows, cols)
@@ -93,11 +157,19 @@ class PtySession private constructor(
             } catch (e: Throwable) {
                 return null
             }
-            return PtySession(descriptor, result[0])
+            return PtySession(
+                descriptor,
+                result[0],
+                isRoot = isRoot,
+                awaitRootPid = awaitRootPid,
+                onKillRoot = onKillRoot,
+                isRootPidAlive = isRootPidAlive,
+                onKillRootSession = onKillRootSession
+            )
         }
     }
 
-    private val fd: FileDescriptor = descriptor.fileDescriptor
+    private val fd: FileDescriptor? = descriptor?.fileDescriptor
 
     /** Set by [destroy]; write/resize/read become no-ops afterwards (Task 9). */
     @Volatile
@@ -108,8 +180,9 @@ class PtySession private constructor(
     override fun write(bytes: ByteArray): Int {
         if (closed) return -1
         if (bytes.isEmpty()) return 0
+        val targetFd = fd ?: return -1
         return try {
-            Os.write(fd, bytes, 0, bytes.size)
+            Os.write(targetFd, bytes, 0, bytes.size)
         } catch (e: ErrnoException) {
             -1
         }
@@ -122,9 +195,10 @@ class PtySession private constructor(
      */
     override fun readBlocking(maxBytes: Int): ByteArray? {
         if (closed || maxBytes <= 0) return null
+        val targetFd = fd ?: return null
         val buf = ByteArray(maxBytes)
         val n = try {
-            Os.read(fd, buf, 0, maxBytes)
+            Os.read(targetFd, buf, 0, maxBytes)
         } catch (e: ErrnoException) {
             return null
         }
@@ -148,8 +222,9 @@ class PtySession private constructor(
 
     override fun resize(rows: Int, cols: Int) {
         if (closed) return
+        val targetFd = descriptor?.fd ?: return
         // The fd can be closed between the flag check and the ioctl (L-18).
-        runCatching { NativePty.setWindowSize(descriptor.fd, rows, cols) }
+        runCatching { NativePty.setWindowSize(targetFd, rows, cols) }
     }
 
     override fun waitFor(): Int = NativePty.waitFor(pid)
@@ -160,20 +235,64 @@ class PtySession private constructor(
         // SIGTERM first, then a short grace period; SIGKILL only for a child that
         // ignores it (L-17). Called on the pump thread after waitFor() the pid is
         // already gone, so this normally returns immediately.
-        NativePty.killGroup(pid, OsConstants.SIGTERM)
-        var waited = 0L
-        while (waited < DESTROY_GRACE_MS && ProcessStartTime.read(pid) != null) {
-            try {
-                Thread.sleep(DESTROY_POLL_MS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                break
+        if (isRoot) {
+            var rp = rootPid
+            if (rp == null && awaitRootPid != null) {
+                rp = awaitRootPid.invoke()
+                if (rp != null) {
+                    rootPid = rp
+                }
             }
-            waited += DESTROY_POLL_MS
+            if (rp != null) {
+                val kill = onKillRootSession ?: onKillRoot
+                kill?.invoke(rp.pid, SIGTERM)
+                var waited = 0L
+                while (waited < DESTROY_ROOT_GRACE_MS && isRootPidAlive?.invoke(rp.pid, rp.startTime) == true) {
+                    try {
+                        Thread.sleep(DESTROY_ROOT_POLL_MS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                    waited += DESTROY_ROOT_POLL_MS
+                }
+                kill?.invoke(rp.pid, SIGKILL)
+            } else {
+                runCatching {
+                    android.util.Log.w("LeoCodePty", "Root pid unknown for pty session; falling back to client kill")
+                }
+                val kill = onKillRootSession ?: onKillRoot
+                kill?.invoke(pid, SIGTERM)
+                var waited = 0L
+                while (waited < DESTROY_GRACE_MS && ProcessStartTime.read(pid) != null) {
+                    try {
+                        Thread.sleep(DESTROY_POLL_MS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                    waited += DESTROY_POLL_MS
+                }
+                if (ProcessStartTime.read(pid) != null) {
+                    kill?.invoke(pid, SIGKILL)
+                }
+            }
+        } else {
+            NativePty.killGroup(pid, SIGTERM)
+            var waited = 0L
+            while (waited < DESTROY_GRACE_MS && ProcessStartTime.read(pid) != null) {
+                try {
+                    Thread.sleep(DESTROY_POLL_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+                waited += DESTROY_POLL_MS
+            }
+            if (ProcessStartTime.read(pid) != null) {
+                NativePty.killGroup(pid, SIGKILL)
+            }
         }
-        if (ProcessStartTime.read(pid) != null) {
-            NativePty.killGroup(pid, OsConstants.SIGKILL)
-        }
-        runCatching { descriptor.close() }
+        descriptor?.let { runCatching { it.close() } }
     }
 }

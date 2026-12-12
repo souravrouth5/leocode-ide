@@ -27,12 +27,28 @@ import {
   type GitStream,
   type GitSyncRequest,
   type GitSyncResult,
+  type LanguageListReply,
+  type LanguagePlanRequest,
+  type LanguagePlanReply,
   type ProcessEvent,
+  type PythonProjectRequest,
+  type PythonRequirementsResult,
+  type PythonStatus,
+  type PythonVenvResult,
   type ReadChunk,
   type RequestOptions,
+  type RootLostEvent,
+  type RootRequestResult,
+  type RootStatus,
   type RunHandle,
+  type RunOptions,
+  type TrustReply,
+  type TrustRequest,
+  type TrustRevokeRequest,
+  type RuntimeCatalogEntry,
   type RuntimeInstallHandle,
   type RuntimeInstallProgress,
+  type RuntimeInstallResult,
   type SafDocument,
   type SafExportResult,
   type SafProgress,
@@ -53,6 +69,11 @@ import {
   type ThemeMode,
   type ThemeState,
   type TreeImportResult,
+  type UpdateCheck,
+  type UpdateInstallHandle,
+  type UpdateInstallRequest,
+  type UpdateProgress,
+  type UpdateResult,
   type WorkspaceList,
   type WorkspaceRef,
   type WriteResult
@@ -77,7 +98,8 @@ export const BACKGROUND_CONTEXT = {
   terminalResize: "The terminal size is not reaching the shell",
   terminalClose: "The terminal could not be closed",
   stopProcess: "The process could not be stopped",
-  cancelInstall: "The install could not be cancelled"
+  cancelInstall: "The install could not be cancelled",
+  cancelUpdate: "The update could not be cancelled"
 } as const
 
 export interface AndroidBridgeOptions {
@@ -150,6 +172,7 @@ export class AndroidBridge implements Bridge {
   private readonly streams = new Map<string, StreamHandler>()
   private readonly streamFailures = new Map<string, (error: AppError) => void>()
   private readonly themeListeners = new Set<(state: ThemeState) => void>()
+  private readonly rootLostListeners = new Set<(event: RootLostEvent) => void>()
   private readonly onDisconnect = () => this.disconnect()
   /** Requests whose reply arrived after the client gave up, for cleanup. */
   private readonly late = new Map<
@@ -365,6 +388,10 @@ export class AndroidBridge implements Bridge {
     }
 
     if (message.event) {
+      if (message.event === "root.lost") {
+        const payload = (message.payload ?? {}) as RootLostEvent
+        this.rootLostListeners.forEach((l) => l(payload))
+      }
       if (message.id) {
         const handler = this.streams.get(message.id)
         if (handler) {
@@ -435,7 +462,7 @@ export class AndroidBridge implements Bridge {
           /* the PTY may already be gone */
         }
       )
-    } else if (late.method === "runtime.install") {
+    } else if (late.method === "runtime.install" || late.method === "runtime.repair") {
       const id = (late.payload as { id?: string } | null)?.id
       if (id) {
         void this.request("runtime.cancel", { id }, { timeoutMs: 2_000 }).catch(() => {
@@ -464,6 +491,16 @@ export class AndroidBridge implements Bridge {
 
   async info(options?: RequestOptions): Promise<AppInfo> {
     return this.request<AppInfo>("app.info", {}, options)
+  }
+
+  async diagnostics(options?: RequestOptions): Promise<string> {
+    const reply = await this.request<{ report: string }>("app.diagnostics", {}, options)
+    return reply.report
+  }
+
+  async shareText(text: string, options?: RequestOptions): Promise<boolean> {
+    const reply = await this.request<{ shared: boolean }>("app.share", { text }, options)
+    return reply.shared
   }
 
   async list(path: string, options?: RequestOptions): Promise<FileEntry[]> {
@@ -660,7 +697,7 @@ export class AndroidBridge implements Bridge {
     cwd: string,
     onEvent: (event: ProcessEvent) => void,
     onStart?: (handle: RunHandle) => void,
-    options?: RequestOptions
+    options?: RunOptions
   ): Promise<number> {
     let finish: (code: number) => void = () => {}
     let failExit: (reason: unknown) => void = () => {}
@@ -671,7 +708,13 @@ export class AndroidBridge implements Bridge {
 
     const { id, result } = this.send<{ jobId: string }>(
       "proc.run",
-      { argv, cwd },
+      {
+        argv,
+        cwd,
+        env: options?.env ?? {},
+        root: options?.root ?? false,
+        stdin: options?.stdin ?? false
+      },
       (event, payload) => {
         if (event === "proc.stdout") onEvent({ stream: "stdout", data: payload.data })
         else if (event === "proc.stderr") onEvent({ stream: "stderr", data: payload.data })
@@ -692,6 +735,12 @@ export class AndroidBridge implements Bridge {
     }
 
     onStart?.({
+      jobId: reply.jobId,
+      write: (data: string) => {
+        void this.request("proc.stdin", { jobId: reply.jobId, data }).catch(() => {
+          // Process may have exited before stdin arrived.
+        })
+      },
       cancel: () => {
         void this.request("proc.cancel", { jobId: reply.jobId }).catch((error: unknown) => {
           // Best effort: the exit event is authoritative, but a failure to stop
@@ -752,7 +801,7 @@ export class AndroidBridge implements Bridge {
 
     const { id, result } = this.send<{ sessionId: string }>(
       "term.open",
-      { cwd: options.cwd, cols: options.cols, rows: options.rows },
+      { cwd: options.cwd, cols: options.cols, rows: options.rows, root: options.root ?? false },
       (event, payload) => {
         if (event === "term.data") {
           channel.receive(base64ToBytes(payload.b64 ?? ""))
@@ -863,28 +912,214 @@ export class AndroidBridge implements Bridge {
     onStart?: (handle: RuntimeInstallHandle) => void,
     options?: RequestOptions
   ): Promise<void> {
-    const { id: requestId, result } = this.send<{ installed: boolean }>(
-      "runtime.install",
-      { id },
+    return this.runRuntimeJob("runtime.install", id, onProgress, onStart, options)
+  }
+
+  async repairRuntime(
+    id: string,
+    onProgress: (progress: RuntimeInstallProgress) => void,
+    onStart?: (handle: RuntimeInstallHandle) => void,
+    options?: RequestOptions
+  ): Promise<void> {
+    return this.runRuntimeJob("runtime.repair", id, onProgress, onStart, options)
+  }
+
+  async catalogRuntimes(options?: RequestOptions): Promise<RuntimeCatalogEntry[]> {
+    return this.request<RuntimeCatalogEntry[]>("runtime.catalog", {}, options)
+  }
+
+  async uninstallRuntime(id: string, options?: RequestOptions): Promise<void> {
+    await this.request("runtime.uninstall", { id }, options)
+  }
+
+  // ------------------------------------------------------ updates (Task 28)
+
+  async checkForUpdate(options?: RequestOptions): Promise<UpdateCheck> {
+    return this.request<UpdateCheck>("update.check", {}, options)
+  }
+
+  async installUpdate(
+    request: UpdateInstallRequest,
+    onProgress: (progress: UpdateProgress) => void,
+    onStart?: (handle: UpdateInstallHandle) => void,
+    options?: RequestOptions
+  ): Promise<void> {
+    let finish: { resolve: () => void; reject: (error: AppError) => void } | null = null
+    const done = new Promise<void>((resolve, reject) => {
+      finish = { resolve, reject }
+    })
+    done.catch(() => {})
+
+    const { id: requestId, result } = this.send<{ started: boolean }>(
+      "update.install",
+      request,
       (event, payload) => {
-        if (event === "runtime.progress") onProgress(payload as RuntimeInstallProgress)
+        if (event === "update.progress") {
+          onProgress(payload as UpdateProgress)
+          return
+        }
+        if (event === "update.result") {
+          const outcome = payload as UpdateResult
+          if (outcome.ok) {
+            finish?.resolve()
+          } else {
+            finish?.reject(
+              new AppError(
+                isErrorCode(outcome.code) ? outcome.code : "E_INTERNAL",
+                outcome.message ?? "the update could not be installed"
+              )
+            )
+          }
+        }
       },
       options
     )
 
-    onStart?.({
-      cancel: () => {
-        void this.request("runtime.cancel", { id }).catch((error: unknown) => {
-          // The install's own progress/exit drives the UI; a failed cancel must
-          // still be visible once (W-23).
-          this.background(error, BACKGROUND_CONTEXT.cancelInstall)
-        })
+    try {
+      await result
+      this.streamFailures.set(requestId, (error) => finish?.reject(error))
+      onStart?.({
+        cancel: () => {
+          void this.request("update.cancel", {}).catch((error: unknown) => {
+            this.background(error, BACKGROUND_CONTEXT.cancelUpdate)
+          })
+        }
+      })
+      await done
+    } finally {
+      this.streamFailures.delete(requestId)
+      this.streams.delete(requestId)
+    }
+  }
+
+  // ------------------------------------------------------ trust (Task 26)
+
+  async trustCheck(request: TrustRequest, options?: RequestOptions): Promise<TrustReply> {
+    return this.request<TrustReply>("trust.check", request, options)
+  }
+
+  async trustGrant(request: TrustRequest, options?: RequestOptions): Promise<TrustReply> {
+    return this.request<TrustReply>("trust.grant", request, options)
+  }
+
+  async trustRevoke(
+    request: TrustRevokeRequest,
+    options?: RequestOptions
+  ): Promise<TrustReply> {
+    return this.request<TrustReply>("trust.revoke", request, options)
+  }
+
+  // ----------------------------------------------------- python (Task 26)
+
+  async pythonStatus(
+    request: PythonProjectRequest = {},
+    options?: RequestOptions
+  ): Promise<PythonStatus> {
+    return this.request<PythonStatus>("python.status", request, options)
+  }
+
+  async pythonCreateVenv(
+    request: PythonProjectRequest = {},
+    options?: RequestOptions
+  ): Promise<PythonVenvResult> {
+    return this.request<PythonVenvResult>("python.venv.create", request, options)
+  }
+
+  async pythonRemoveVenv(
+    request: PythonProjectRequest = {},
+    options?: RequestOptions
+  ): Promise<PythonStatus> {
+    return this.request<PythonStatus>("python.venv.remove", request, options)
+  }
+
+  async pythonInstallRequirements(
+    request: PythonProjectRequest | undefined,
+    onLine: (line: string) => void,
+    options?: RequestOptions
+  ): Promise<PythonRequirementsResult> {
+    return this.request<PythonRequirementsResult>(
+      "python.requirements.install",
+      request ?? {},
+      options,
+      (event, payload) => {
+        if (event === "python.install") onLine((payload as { data?: string }).data ?? "")
       }
+    )
+  }
+
+  // ---------------------------------------------------- language (Task 30)
+
+  async languageList(options?: RequestOptions): Promise<LanguageListReply> {
+    return this.request<LanguageListReply>("language.list", {}, options)
+  }
+
+  async languagePlan(
+    request: LanguagePlanRequest,
+    options?: RequestOptions
+  ): Promise<LanguagePlanReply> {
+    return this.request<LanguagePlanReply>("language.plan", request, options)
+  }
+
+  /**
+   * `runtime.install` / `runtime.repair` answer as soon as the host accepts the
+   * job (Task 25), so the promise resolves on the terminal `runtime.result`
+   * event, not on the reply. A disconnect rejects it through `streamFailures`.
+   */
+  private async runRuntimeJob(
+    method: "runtime.install" | "runtime.repair",
+    id: string,
+    onProgress: (progress: RuntimeInstallProgress) => void,
+    onStart: ((handle: RuntimeInstallHandle) => void) | undefined,
+    options: RequestOptions | undefined
+  ): Promise<void> {
+    let finish: { resolve: () => void; reject: (error: AppError) => void } | null = null
+    const done = new Promise<void>((resolve, reject) => {
+      finish = { resolve, reject }
     })
+    // If the start reply fails, nobody awaits `done`; keep a late result from
+    // becoming an unhandled rejection.
+    done.catch(() => {})
+
+    const { id: requestId, result } = this.send<{ started: boolean }>(
+      method,
+      { id },
+      (event, payload) => {
+        if (event === "runtime.progress") {
+          onProgress(payload as RuntimeInstallProgress)
+          return
+        }
+        if (event === "runtime.result") {
+          const outcome = payload as RuntimeInstallResult
+          if (outcome.ok) {
+            finish?.resolve()
+          } else {
+            finish?.reject(
+              new AppError(
+                isErrorCode(outcome.code) ? outcome.code : "E_INTERNAL",
+                outcome.message ?? "installation failed"
+              )
+            )
+          }
+        }
+      },
+      options
+    )
 
     try {
       await result
+      this.streamFailures.set(requestId, (error) => finish?.reject(error))
+      onStart?.({
+        cancel: () => {
+          void this.request("runtime.cancel", { id }).catch((error: unknown) => {
+            // The job's own result drives the UI; a failed cancel must still be
+            // visible once (W-23).
+            this.background(error, BACKGROUND_CONTEXT.cancelInstall)
+          })
+        }
+      })
+      await done
     } finally {
+      this.streamFailures.delete(requestId)
       this.streams.delete(requestId)
     }
   }
@@ -1260,6 +1495,25 @@ export class AndroidBridge implements Bridge {
       options
     )
     return reply.hosts ?? []
+  }
+
+  // ------------------------------------------------------------------ root (Tasks 17–18)
+
+  async rootStatus(options?: RequestOptions): Promise<RootStatus> {
+    return this.request<RootStatus>("root.status", {}, options)
+  }
+
+  async rootRequest(options?: RequestOptions): Promise<RootRequestResult> {
+    return this.request<RootRequestResult>("root.request", {}, options)
+  }
+
+  async rootDisable(options?: RequestOptions): Promise<RootStatus> {
+    return this.request<RootStatus>("root.disable", {}, options)
+  }
+
+  onRootLost(listener: (event: RootLostEvent) => void): () => void {
+    this.rootLostListeners.add(listener)
+    return () => this.rootLostListeners.delete(listener)
   }
 }
 

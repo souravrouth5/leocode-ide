@@ -20,7 +20,10 @@ import kotlin.concurrent.thread
 class ProcessSupervisor(
     private val childEnv: Map<String, String> = emptyMap(),
     private val pidFiles: PidFileStore? = null,
-    private val onCountChanged: (Int) -> Unit = {}
+    private val onCountChanged: (Int) -> Unit = {},
+    private val rootManager: RootManager? = null,
+    private val rootPidDir: java.io.File? = null,
+    private val onBeforeRootJob: () -> Unit = {}
 ) {
 
     data class Spec(
@@ -28,7 +31,9 @@ class ProcessSupervisor(
         val cwd: java.io.File,
         val env: Map<String, String> = emptyMap(),
         val timeoutMs: Long = 30_000,
-        val maxOutputBytes: Int = 1 shl 20
+        val maxOutputBytes: Int = 1 shl 20,
+        val root: Boolean = false,
+        val stdin: Boolean = false
     )
 
     data class Handle(val jobId: String, val pid: Int)
@@ -37,9 +42,15 @@ class ProcessSupervisor(
         val id: String,
         val process: Process,
         val pid: Int,
+        val root: Boolean = false,
+        val rootPidFile: java.io.File? = null,
+        val stdinLock: Any = Any(),
         val terminating: AtomicBoolean = AtomicBoolean(false),
         val exitOnce: AtomicBoolean = AtomicBoolean(false)
-    )
+    ) {
+        @Volatile
+        var rootPid: RootManager.RootPid? = null
+    }
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
@@ -47,11 +58,24 @@ class ProcessSupervisor(
         spec: Spec,
         onStdout: (String) -> Unit,
         onStderr: (String) -> Unit,
-        onExit: (Int) -> Unit
+        onExit: (Int) -> Unit,
+        onRootLost: ((dev.leocode.bridge.RootLostEvent) -> Unit)? = null
     ): Handle {
         require(spec.argv.isNotEmpty()) { "argv is empty" }
 
-        val command = if (SETSID.canExecute()) {
+        val jobId = UUID.randomUUID().toString()
+        val rootPidFile = if (spec.root) {
+            onBeforeRootJob()
+            rootPidDir?.mkdirs()
+            rootPidDir?.let { java.io.File(it, "$jobId.pid") }
+                ?: java.io.File(System.getProperty("java.io.tmpdir"), "$jobId.pid")
+        } else null
+
+        val command = if (spec.root) {
+            val suPath = rootManager?.findSuBinary() ?: "su"
+            val shellCmd = RootManager.buildRootCommand(spec.argv, spec.cwd, rootPidFile!!)
+            listOf(suPath, "-c", shellCmd)
+        } else if (SETSID.canExecute()) {
             listOf(SETSID.path) + spec.argv
         } else {
             spec.argv
@@ -68,16 +92,27 @@ class ProcessSupervisor(
         environment["PWD"] = spec.cwd.absolutePath
 
         val process = builder.start()
-        // Close the child's stdin at once: `cat`, `python -` and `input()` used
-        // to block forever on an open pipe (B-07).
-        runCatching { process.outputStream.close() }
+        // Close the child's stdin at once unless interactive stdin was requested:
+        // `cat`, `python -` and `input()` otherwise block forever on an open pipe (B-07).
+        if (!spec.stdin) {
+            runCatching { process.outputStream.close() }
+        }
         val pid = pidOf(process)
-        val jobId = UUID.randomUUID().toString()
-        val job = Job(jobId, process, pid)
+        val job = Job(jobId, process, pid, root = spec.root, rootPidFile = rootPidFile)
         jobs[jobId] = job
         // A pidfile failure must not leave a running process without pumps (B-21).
-        runCatching { pidFiles?.write(jobId, pid, "proc") }
+        runCatching { pidFiles?.write(jobId, pid, if (spec.root) "root-proc" else "proc") }
         notifyCount()
+
+        if (spec.root && rootManager != null && rootPidFile != null) {
+            thread(isDaemon = true, name = "leocode-proc-rootpid-$jobId") {
+                val rp = rootManager.awaitRootPid(rootPidFile)
+                if (rp != null) {
+                    job.rootPid = rp
+                    rootManager.markGranted()
+                }
+            }
+        }
 
         val outPump = StreamPump(process.inputStream, spec.maxOutputBytes, onStdout)
         val errPump = StreamPump(process.errorStream, spec.maxOutputBytes, onStderr)
@@ -108,14 +143,42 @@ class ProcessSupervisor(
 
             joinQuietly(outThread)
             joinQuietly(errThread)
+            runCatching { process.outputStream.close() }
             jobs.remove(jobId)
             pidFiles?.remove(jobId)
             notifyCount()
             val code = if (timedOut) -1 else runCatching { process.exitValue() }.getOrDefault(-1)
+
+            if (spec.root && rootManager != null && rootPidFile != null) {
+                val appeared = (job.rootPid != null) || (rootPidFile.exists() && RootManager.parseRootPidFile(runCatching { rootPidFile.readText() }.getOrDefault("")) != null)
+                if (appeared) {
+                    rootManager.markGranted()
+                } else if (code != 0 && outPump.bytesEmitted() == 0) {
+                    rootManager.markLost()
+                    runCatching {
+                        onRootLost?.invoke(dev.leocode.bridge.RootLostEvent(jobId = jobId, reason = "denied"))
+                    }
+                }
+                runCatching { rootPidFile.delete() }
+            }
+
             finish(job, code, onExit)
         }
 
         return Handle(jobId, pid)
+    }
+
+    /** Writes UTF-8 text to a running job's stdin pipe if it was started with `stdin = true`. */
+    fun writeStdin(jobId: String, data: String): Boolean {
+        val job = jobs[jobId] ?: return false
+        return synchronized(job.stdinLock) {
+            runCatching {
+                val out = job.process.outputStream
+                out.write(data.toByteArray(Charsets.UTF_8))
+                out.flush()
+                true
+            }.getOrDefault(false)
+        }
     }
 
     /** SIGTERM the group, wait up to 2 s, then SIGKILL. */
@@ -123,6 +186,11 @@ class ProcessSupervisor(
         val job = jobs[jobId] ?: return false
         terminate(job)
         return true
+    }
+
+    /** Cancels all root jobs while leaving non-root jobs running. */
+    fun cancelRoot() {
+        jobs.values.filter { it.root }.forEach { terminate(it) }
     }
 
     fun close() {
@@ -133,12 +201,58 @@ class ProcessSupervisor(
 
     fun activeCount(): Int = jobs.size
 
+    fun has(id: String): Boolean = jobs.containsKey(id)
+
     private fun notifyCount() {
         runCatching { onCountChanged(jobs.size) }
     }
 
     private fun terminate(job: Job) {
         if (!job.terminating.compareAndSet(false, true)) return
+
+        if (job.root) {
+            var rp = job.rootPid
+            if (rp == null && rootManager != null && job.rootPidFile != null) {
+                rp = rootManager.awaitRootPid(job.rootPidFile, timeoutMs = 2_000L)
+                if (rp != null) {
+                    job.rootPid = rp
+                }
+            }
+            if (rp != null && rootManager != null) {
+                rootManager.kill(rp.pid, 15)
+                var waited = 0L
+                while (waited < 2_000L && rootManager.isRootPidAlive(rp)) {
+                    try {
+                        Thread.sleep(200L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                    waited += 200L
+                }
+                if (rootManager.isRootPidAlive(rp)) {
+                    rootManager.kill(rp.pid, 9)
+                }
+                runCatching { job.process.destroyForcibly() }
+            } else {
+                runCatching {
+                    android.util.Log.w("LeoCodeProc", "Root pid unknown for job ${job.id}; falling back to client kill")
+                }
+                if (rootManager != null) {
+                    rootManager.kill(job.pid, 15)
+                } else {
+                    runCatching { job.process.destroy() }
+                }
+                val exited = runCatching { job.process.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)
+                if (!exited) {
+                    if (rootManager != null) {
+                        rootManager.kill(job.pid, 9)
+                    }
+                    runCatching { job.process.destroyForcibly() }
+                }
+            }
+            return
+        }
 
         val native = job.pid > 0 && NativePty.available()
         if (native) {
@@ -149,7 +263,9 @@ class ProcessSupervisor(
 
         val exited = runCatching { job.process.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)
         if (!exited) {
-            if (native) NativePty.killGroup(job.pid, 9)
+            if (native) {
+                NativePty.killGroup(job.pid, 9)
+            }
             runCatching { job.process.destroyForcibly() }
         }
     }
@@ -191,6 +307,8 @@ class ProcessSupervisor(
     ) {
         private var total = 0
         private var truncated = false
+
+        fun bytesEmitted(): Int = total
 
         fun run() {
             val reader = InputStreamReader(stream, Charsets.UTF_8)

@@ -8,16 +8,17 @@ Device policy: [plan v9 §Devices](LeoCode_Implementation_Plan_v9.md#devices) an
 | # | Model | Android | Root | SELinux | ABI | Userspace | PAGE_SIZE | WebView | ROM / skin | Storage free | RAM |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | **D1** | Redmi Note 7S (`lavender`) | 9 (SDK 28, patch 2020-02-05) | No | enforcing, `untrusted_app` | arm64-v8a (+v7a,abi) | toybox, no unzip/git/python | **4096** | Chrome **137.0.7151.115** | MIUI V11 (code 9) | 15 786 MB / 51 205 MB | 3.8 GB (heap 256 MB, `docs/device-reports/20261111-harness-D1-192.168.29.26_5555.txt:13`) |
-| **D2** | POCO F1 (`beryllium`) | 15 (SDK 35, patch 2025-09-01) | **No `su`** (LineageOS user build; Magisk/KernelSU not installed) | enforcing, `untrusted_app_27` | arm64-v8a (+v7a) | toybox incl. unzip/curl; no git/python/su | **4096** | WebView **156.0.8078.47** | LineageOS, build `BP1A.250505.005`, `lineage_beryllium-user` | 101 021 MB free / 115 797 MB | 5.7 GB (heap 256 MB, `docs/device-reports/20261111-harness-D2-e76846f.txt:11`) |
+| **D2** | POCO F1 (`beryllium`) | 15 (SDK 35, patch 2025-09-01) | **Rooted (Magisk 31.1)** (verified 2026-11-23; Phase E verified 2026-11-24) | enforcing, `untrusted_app_27` | arm64-v8a (+v7a) | toybox incl. unzip/curl; no git/python/su | **4096** | WebView **156.0.8078.47** | LineageOS, build `BP1A.250505.005`, `lineage_beryllium-user` | 101 021 MB free / 115 797 MB | 5.7 GB (heap 256 MB, `docs/device-reports/20261111-harness-D2-e76846f.txt:11`) |
 | X1 | SD695 phone (optional, unavailable) | 11 | No | | | | | | | | |
 | X2 | Stock Android 14+ (optional, unavailable) | 14+ | No | | | | | | | | |
 
 Raw reports: D1 [`device-reports/20261108-131918-device.txt`](device-reports/20261108-131918-device.txt); D2 [`device-reports/20261111-141335-device.txt`](device-reports/20261111-141335-device.txt). Smoke logs: `docs/device-reports/*-smoke-*.txt`.
 
-**D2 root status (2026-11-11).** `su` is absent and `ro.debuggable=0`, so D2 is **unrooted** as
-measured. D-014/Phase E expect root on D2: install a root manager (Magisk or KernelSU) and record
-it here before Task 17. Until then root-mode rows stay blocked, and unrooted Android 15 is exactly
-the state Task 3 needs.
+**D2 root status (updated 2026-11-24).** D2 POCO F1 was rooted with Magisk 31.1 on 2026-11-23.
+Phase E root mode was fully implemented and verified on D2 (rc10/rc11, 2026-11-24) across rows E-00…E-19;
+D1 provides the unrooted reference where root toggle is disabled. Evidence:
+`docs/device-reports/20261124-phaseE-D2-e76846f.txt`, `docs/device-reports/20261124-phaseE-D1-11f98015.txt`,
+`docs/agent-briefs/reports/B6.md`, `docs/agent-briefs/reports/B6-followup.md`.
 
 **D2 page size.** 4096 B, so 16 KB hardware behaviour is not measurable here. The local and CI APK
 check (`scripts/check-elf-alignment.sh`, CI run 44884113986) covers static alignment.
@@ -32,7 +33,7 @@ D1 measured 2026-11-08, `app-debug.apk` targetSdk 28, driven by
 `adb shell am start -n dev.leocode/.HarnessActivity --es run all`.
 The harness lives in the debug source set only; release builds do not contain it (Task 4).
 
-| Test | D1 (A9) | D2 (A15, unrooted) | Notes |
+| Test | D1 (A9) | D2 (A15, rooted (Magisk 31.1)) | Notes |
 |---|---|---|---|
 | Install targetSdk-28 APK | **PASS** | **PASS** | D2: Android 15 floor is targetSdk 24 |
 | Old-target warning dialog at launch | not recorded | **No dialog** (observed manually; no screenshot) | D2 app opened straight to the IDE on the `20261111` run |
@@ -99,26 +100,60 @@ D1/D2 cells below are static-check-only placeholders, not runtime evidence.
 |---|---|---|---|
 | `libleocodepty.so` all `LOAD` align ≥ `2**14` | **PASS** (`scripts/check-elf-alignment.sh`: `0x4000`; CI run 44884113986) | n/a (device uses 4 KB pages; static check only) | n/a (device uses 4 KB pages; static check only) |
 | `zipalign -c -P 16 -v 4` on APK | **PASS** (local + CI run 44884113986) | — | — |
-| Python package `.so` files aligned | | — | — |
+| Python package `.so` files aligned | **PASS** (80 ELFs from the 3.14.10 artifact; `scripts/check-runtime-artifact.py` in the `python-runtime` CI job) | n/a (static check only) | n/a (static check only) |
 | PTY library loads (T6) | — | **PASS** | **PASS** |
 | Device page size | — | 4096 | **4096** |
 
 ## Phase 0C — Python (Tasks 24–26)
 
+> **Task 25 device evidence (2026-11-21).** The installer was exercised through
+> the debug harness on both phones; raw logs are in
+> [`device-reports/20261121-task25-D1-D2.txt`](device-reports/20261121-task25-D1-D2.txt).
+> T25 installs the signed python.org 3.14.10 artifact, T25L reads the catalog,
+> and T25C cancels mid-download without touching the installed tree.
+>
+> **Task 24 CI evidence (2026-11-21, run
+> [44915640602](https://github.com/souravrouth5/leocode-ide/actions/runs/44915640602)).**
+> The `python-runtime` job verifies the pinned artifact (`sha256 423c80b9…`,
+> 23 027 305 bytes), the safe tar layout, the pruned size (42 190 285 ≤
+> 47 185 920 bytes) and all 80 ELFs for 16 KB alignment, then checks the
+> Ed25519 signature and builds the `markupsafe` wheel
+> (`cp314-cp314-android_24_arm64_v8a`, `sha256 2fb50c46…`). The signed
+> release/publish job is gated on the protected `python-runtime` environment.
+> Details: [`reports/task24-verification.md`](reports/task24-verification.md).
+>
+> **Task 26 device evidence.** Raw probes on both phones through `run-as` on
+> 2026-11-21. On 2026-11-22 both D1 and D2 passed T15 through the production
+> harness and the full app-UI flow (panel, venv + trust, pip + trust, Run through
+> the venv, trust persistence, requirements change → fresh prompt). The D2 run
+> found and fixed `proc.run` resolving a relative `cwd` against the default
+> workspace instead of the active one. The LAN needs an authenticated proxy, so
+> the host forwarded one with `adb reverse tcp:18080`; the UI demos also used a
+> local wheelhouse on `18081`. Both are test plumbing, not app behaviour. Logs:
+> [`device-reports/20261121-task26-D1-D2.txt`](device-reports/20261121-task26-D1-D2.txt),
+> [`device-reports/20261122-task26-D1-ui.txt`](device-reports/20261122-task26-D1-ui.txt)
+> and [`device-reports/20261122-task26-D2-ui.txt`](device-reports/20261122-task26-D2-ui.txt).
+
 | Test | D1 | D2 |
 |---|---|---|
-| `/system/bin/sh` available | **PASS** | |
-| toybox applets: ls/cat/grep/find/sed/tar | **PASS** (no unzip) | |
-| Runtime install (download, verify, extract, health check) | | |
-| Install resumes after network loss | | |
-| CPython `--version` | | |
-| run script | | |
-| `pip --version` | | |
-| `venv` create + activate | | |
-| T15 `venv` + `pip install requests` + import `markupsafe` | | |
-| console script shebang | | |
-| venv symlinks on internal storage | | |
-| peak RSS of `python -c pass` | | |
+| `/system/bin/sh` available | **PASS** | **PASS** |
+| toybox applets: ls/cat/grep/find/sed/tar | **PASS** (no unzip) | **PASS** (unzip present) |
+| Runtime artifact sha256/size + safe tar layout | **PASS** (CI) | **PASS** (CI) |
+| Runtime install (download, verify, extract, health check) | **PASS** (74 s) | **PASS** (497 s fresh, 333 s resumed) |
+| Install resumes after network loss | N/A (Wi-Fi-only ADB; turning the radio off drops the test transport) | **PASS** (`E_OFFLINE` at 3 307 954 B, resumed from the same offset; second `E_OFFLINE` at 6 011 314 B, final retry completed) |
+| CPython `--version` | **PASS** (`Python 3.14.10`) | **PASS** (`Python 3.14.10`) |
+| run script (fetch `https://example.com`) | **PASS** (`200`, 577 bytes) | **PASS** (`200`, 577 bytes) |
+| `pip --version` | **PASS** (`pip 26.2.2`) | **PASS** (`pip 26.2.2`) |
+| `markupsafe` Android wheel builds | **PASS** (CI, 16 KB aligned) | **PASS** (CI, 16 KB aligned) |
+| `markupsafe` wheel installs + imports | **PASS** (`_speedups` loaded) | **PASS** (`_speedups` loaded) |
+| PyPI Android wheel accepted by pip | **PASS** (`charset-normalizer` 3.5.2) | **PASS** (`charset-normalizer` 3.5.2) |
+| `venv` create + activate | **PASS** | **PASS** |
+| venv + `pip install requests` + import `markupsafe` (probe) | **PASS** (requests 2.34.2; markupsafe from the LeoCode wheel) | **PASS** (requests 2.34.2; markupsafe from the LeoCode wheel) |
+| T15 production harness (venv + requirements + wheel + fetch) | **PASS** (2026-11-22; wheel + fetch `200`, 577 bytes) | **PASS** (2026-11-22; wheel + fetch `200`, 577 bytes) |
+| App UI: venv create + trust, pip + trust, Run via venv, trust persistence, requirements change re-prompts | **PASS** (2026-11-22; Run `EXIT 0`, screenshots in the D1 report) | **PASS** (2026-11-22; Run `EXIT 0`, screenshots in the D2 report) |
+| console script shebang | **PASS** (`pygments` → venv python) | **PASS** (`pygments` → venv python) |
+| venv symlinks on internal storage | **PASS** (`python` → `python3` → `usr/bin/python3`) | **PASS** (`python` → `python3` → `usr/bin/python3`) |
+| peak RSS of `python -c pass` | **8548 KB** | **11064 KB** |
 
 ## Phase 0D — Git / SSH (Tasks 19–23)
 
@@ -218,24 +253,39 @@ screenshots are optional but useful for the host-key prompt.
 | terminal title sanitised | | |
 | ANR count during session | | |
 
-## Root mode (Tasks 17–18, D2 only)
+## Root mode (Tasks 17–18, D2 rooted Magisk 31.1, D1 unrooted)
 
-> **Blocked on D2 (2026-11-11):** `su` is absent (`ro.debuggable=0`, LineageOS user build).
-> Every D2 cell in this table is therefore **blocked until a root manager is installed and
-> recorded** in the devices table. D1 correctly reports "no su" and never prompts.
+> **Verified on device (2026-11-24, rc10/rc11):** D2 POCO F1 (`e76846f`, Android 15 / LineageOS 22 / API 35, Magisk 31.1)
+> and D1 Redmi Note 7S (`11f98015`, Android 9 / API 28, unrooted).
+> Raw logs: [`device-reports/20261124-phaseE-D2-e76846f.txt`](device-reports/20261124-phaseE-D2-e76846f.txt),
+> [`device-reports/20261124-phaseE-D1-11f98015.txt`](device-reports/20261124-phaseE-D1-11f98015.txt),
+> [`agent-briefs/reports/B6.md`](agent-briefs/reports/B6.md), [`agent-briefs/reports/B6-followup.md`](agent-briefs/reports/B6-followup.md).
 
-| Test | D1 | D2 |
-|---|---|---|
-| No `su` prompt at startup | **N/A** (no `su`) | blocked: D2 not rooted |
-| Toggle shows "Root not available" | | blocked: D2 not rooted |
-| Enable → warning sheet → grant | N/A | blocked: D2 not rooted |
-| Grant denied → `E_ROOT_DENIED` sheet | N/A | blocked: D2 not rooted |
-| Grant revoked in root manager mid-session → session ends + banner | N/A | blocked: D2 not rooted |
-| Root session `id` shows `uid=0` | N/A | blocked: D2 not rooted |
-| Run as root: output + exit code | N/A | blocked: D2 not rooted |
-| Stop root job leaves no process (`su -c ps`) | N/A | blocked: D2 not rooted |
-| ROOT badge visible while root process alive | N/A | blocked: D2 not rooted |
-| `su` denied: all non-root features unchanged | N/A | blocked: D2 not rooted |
+| Row | Test | D1 (A9, unrooted) | D2 (A15, Magisk 31.1) | Evidence |
+|---|---|---|---|---|
+| E-00 | Step 0: `su` discovery + root `sh` session leader | **N/A** (no `su`) | **PASS** — `su=/product/bin/su`, root `sh` session leader (`Ss`, SID = PID = pidfile pid) | B6 report Step 0 |
+| E-01 | No `su` prompt at startup / onboarding / settings | **PASS** — no prompt (`root.status` `available=false`) | **PASS** — no prompt, no unsolicited `su` exec (`root.status` `available=true, granted=false, enabled=false`) | `20261124-phaseE-D1-11f98015.txt`, `20261124-phaseE-D2-e76846f.txt` |
+| E-02 | Toggle shows "Root not available on this device" | **PASS** — toggle disabled with message | **N/A** (`su` available) | `20261124-phaseE-D1-11f98015.txt` |
+| E-03 | Enable → warning sheet → grant → header `# ROOT` badge | **N/A** (no `su`) | **PASS** — warning sheet Cancel/Enable works; grant sets `granted=true, enabled=true`; `# ROOT` badge shown | `20261124-phaseE-D2-e76846f.txt` |
+| E-04 | Grant denied → `E_ROOT_DENIED` sheet + Try again | **N/A** | **PASS** — Magisk policy deny shows error sheet with `E_ROOT_DENIED` + Try again | `20261124-phaseE-D2-e76846f.txt` |
+| E-04b | Failed Try again error reporting | **N/A** | **PASS** — Try again under deny reports `context: "Request root"` without unhandled rejection | B6 report E-04b |
+| E-05 | Grant revoked → next root op fails `E_ROOT_DENIED` + `root.lost` banner | **N/A** | **PASS** — shell B shows "Root access was refused. The root session ended."; running shell A keeps uid=0 | `20261124-phaseE-D2-e76846f.txt`, B6 report |
+| E-05b | Running Shell A uid 0 across deny + Run sheet refusal banner | **N/A** | **PASS** — Shell A 2nd `id` output `uid=0(root)`; Run sheet rendered `"Root access was refused. The process ended."` | `reports/B6-followup.md` E-05b |
+| E-06 | Root session `id` shows `uid=0` | **N/A** | **PASS** — `uid=0(root) gid=0(root) groups=0(root) context=u:r:magisk:s0` | `20261124-phaseE-D2-e76846f.txt` |
+| E-07 | Run as root: output + exit code | **N/A** | **PASS** — script `id -u; exit 3` prints `0` and `EXIT 3` | `20261124-phaseE-D2-e76846f.txt` |
+| E-08 | Stop root job leaves no process | **N/A** | **PASS** — `sleep 600` killed by `RootManager.kill`, `ps` shows 0 sleep processes | `20261124-phaseE-D2-e76846f.txt` |
+| E-08b | Exit Root Shell kills foreground child | **N/A** | **PASS** — foreground `sleep 600` (PGID 10960) reaped on Exit Root Shell, pidfile removed | B6 report E-08b |
+| E-09 | ROOT badge visible only while root process alive | **N/A** | **PASS** — header has mode badge; tab / status bar show red `# ROOT` only while process is running | `20261124-phaseE-D2-e76846f.txt` |
+| E-10 | `su` denied: non-root features unchanged | **PASS** | **PASS** — smoke, Python execution, PTY terminal, Git operations all pass under `su` deny | `20261124-phaseE-D1-11f98015.txt`, `20261124-phaseE-D2-e76846f.txt` |
+| E-11 | Root orphan reaped on next root use after force-stop | **N/A** | **PASS** — root sleep survived force-stop; reaped within 3 s on next root shell launch | `20261124-phaseE-D2-e76846f.txt` |
+| E-12 | Disable persists across relaunch (`root.disable`) | **N/A** | **PASS** — disabled in Settings, force-stopped, relaunched: toggle stayed off, root ops return `E_ROOT_DENIED` | `20261124-phaseE-D2-e76846f.txt` |
+| E-13 | `root.status` / diagnostics never prompt | **PASS** | **PASS** — policy=prompt: opening Settings and Diagnostics makes 0 `su` calls, 0 prompts | `20261124-phaseE-D1-11f98015.txt`, `20261124-phaseE-D2-e76846f.txt` |
+| E-14 | Phantom-process option (`max_phantom_processes`) | **N/A** | **PASS** — applied `2147483647`, confirmed via `device_config get activity_manager max_phantom_processes` | `20261124-phaseE-D2-e76846f.txt` |
+| E-15 | Bridge timeouts hold during pending prompt | **N/A** | **NOT REACHABLE ON DEVICE** — Magisk 31.1 auto-denies unlisted apps in ~15 ms (default policy); timeout verified by unit test `RootManagerTest › ProcessShellRunner timeout destroys process forcibly and returns timeout result` | `reports/B6-followup.md` E-15 |
+| E-16 | Root kill reaches spawned children | **N/A** | **PASS** — `sleep 600 & sleep 601 & wait` killed; both child sleeps gone | `20261124-phaseE-D2-e76846f.txt` |
+| E-17 | Early Stop doesn't leak | **N/A** | **PASS** — Stop within 0.5 s of launch cleanly terminates process; no pidfile or orphan left | `20261124-phaseE-D2-e76846f.txt` |
+| E-18 | Re-request root keeps open root shells; foreground job killed on exit | **N/A** | **PASS** — foreground `sleep 900` survived policy deny -> allow, then killed cleanly on Exit Root Shell via session kill | B6 report E-18 |
+| E-19 | Background `sleep 700 &` + foreground `sleep 701` session kill on restart | **N/A** | **PASS** — both sleeps survived force-stop; both reaped within 3 s by `RootOrphanReaper` session kill on relaunch; old pidfile unlinked | `reports/B6-followup.md` E-19 |
 
 ## Background survival and lifecycle (Task 10)
 
@@ -320,17 +370,49 @@ CodeMirror (133 KB) / xterm (74 KB) are fetched on first use.
 | Find / replace | | |
 | Search ~1 000-file repo | | |
 
+## Onboarding and diagnostics (Task 27)
+
+| Test | D1 (A9) | D2 (A15) | Notes |
+|---|---|---|---|
+| Fresh install shows the 3 onboarding screens in order | **PASS** (2026-11-22) | **PASS** (2026-11-22) | storage model → battery/MIUI/phantom-process killer → trust |
+| Trust warning cannot be skipped | **PASS** | **PASS** | "Start coding" disabled until the acknowledgement; no close/backdrop; back walks the steps and does not exit |
+| Onboarding stays finished | **PASS** | **PASS** | `localStorage["leocode.onboarding.v1"]="1"`; force-stop + relaunch opens the IDE |
+| Settings › About › Diagnostics fields | **PASS** | **PASS** | device, Android/SDK/patch, ABIs, WebView, page size, root, storage, heap, workspace, runtimes, last crash, recent errors |
+| Copy diagnostics | **PASS** | **PASS** | clipboard receives exactly the visible report; "Diagnostics copied" |
+| Share diagnostics | **PASS** | **PASS** | system chooser: `ChooserActivity` (A9) / `ChooserActivityLauncher` (A15) |
+| Report redacts paths and tokens | **PASS** | **PASS** | injected `/data/... token=...` became `<path> token=<redacted>`; no `/data/` or `/storage/` in the report |
+| Recent errors appear in the report | **PASS** | **PASS** | newest first, timestamp + correlation id |
+
+Evidence: [`device-reports/20261122-task27-D1-D2.txt`](device-reports/20261122-task27-D1-D2.txt)
+with the D1 and D2 screenshots beside it. D2's unattended first launch had the
+marker already set without harness input; a `pm clear` restored the first-run
+state, and an untouched second launch stayed on the onboarding, so the anomaly
+is recorded rather than inferred.
+
 ## Release (Tasks 28–29)
 
-| Test | D1 | D2 |
-|---|---|---|
-| R8 release build passes `smoke.sh` | | |
-| Signed rc installs over previous build | | |
-| In-app update check finds next rc | | |
-| 4 h soak (Wi-Fi ADB) | | |
-| Accessibility: 48 dp, 200 % font | | |
-| Keystroke-to-glyph < 50 ms | | |
-| Editor RSS < 120 MB | | |
+| Test | D1 (A9) | D2 (A15) | Notes |
+|---|---|---|---|
+| Signed rc installs over the previous build | **PASS** (2026-11-22) | **PASS** (2026-11-22) | rc1 `adb install -r`; release cert `2b294e12…bdaf`, `versionCode` 1001 |
+| R8 release build passes `smoke.sh` | **PASS** (2026-11-23) | **PASS** (2026-11-23) | rc3: 3 175 ms / 686 ms cold start |
+| In-app update check finds the next rc | **PASS** (2026-11-23) | **PASS** (2026-11-22, 2026-11-23) | signed `release.json` + `.sig` verified; offered `0.1.0-rc3` with size and notes |
+| System installer opens from the update card | **PASS** (2026-11-23) | **PASS** (2026-11-23) | D1 shows Android 9's "Open with" chooser (several APK handlers) → Package installer; D2 opens the installer directly |
+| Update installs and the app runs the new build | **PASS** (2026-11-23) | **PASS** (2026-11-23) | `versionCode` 1002 → 1003 on both; D2 rc1→rc2 too |
+| Public release channel: check + download from GitHub | **PASS** (2026-11-23) | **PASS** (2026-11-23) | repository public, no token; rc5 manifest signature verified, APK fetched over HTTPS (`rc` channel); D1 rc4→rc5, D2 rc3→rc5, both ended on `versionCode` 1005 |
+| Moving `rc` channel serves rc→rc updates | **PASS** (2026-11-23) | **PASS** (2026-11-23) | `releases/download/rc/release.json` + fixed asset names; `releases/latest` excludes prereleases, which is why the channel had to exist |
+| Post-update recheck reports "up to date" against the same channel | **PASS** (2026-11-23) | **PASS** (2026-11-23) | proves the public URL is baked into the installed build, not just used once |
+| Update rejected when the archive signer differs | INFO | INFO | unit test (`UpdateInstallerFlagsTest`, installer tests); the API 28 empty-signer path was seen live on D1 in rc1 and fixed in rc2 |
+| 4 h soak (Wi-Fi ADB) | | | Task 29 |
+| Accessibility: 48 dp, 200 % font | | | Task 29 |
+| Keystroke-to-glyph < 50 ms | | | Task 29 |
+| Editor RSS < 120 MB | | | Task 29 |
+
+Evidence: [`device-reports/20261123-task28-D1-D2.txt`](device-reports/20261123-task28-D1-D2.txt)
+with screenshots from both phones. Sections T28.1–T28.4 ran against a local `file://` mirror while
+the repository was private; T28.5 is the public-channel run (real GitHub release, anonymous download,
+D1 rc4→rc5 and D2 rc3→rc5). Play Protect is server-side and differed per device for the same signed
+APK: D1 showed "Scan app" then installed, D2 showed "Scan app" → "Harmful app blocked" → "More
+details" → "Install anyway".
 
 ## Legend
 

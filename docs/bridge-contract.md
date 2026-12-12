@@ -71,14 +71,15 @@ Any request can be cancelled with an `AbortSignal` → `E_CANCELLED`.
 
 | Class | Methods | Default |
 |---|---|---|
-| Fast | `app.*`, `fs.list/read/stat/mkdir/rename/delete`, `term.write/resize/ack`, `root.status`, `draft.list/read`, `workspace.list`, `git.status/diff/log/branch.list/remote.list`, `ssh.keys.list`, `ssh.hostkey.list`, `secrets.token.list` | 10 s |
+| Fast | `app.*`, `fs.list/read/stat/mkdir/rename/delete`, `term.write/resize/ack`, `proc.stdin`, `root.status`, `root.disable`, `draft.list/read`, `workspace.list`, `git.status/diff/log/branch.list/remote.list`, `ssh.keys.list`, `ssh.hostkey.list`, `secrets.token.list` | 10 s |
 | Write | `fs.write`, `workspace.*`, `draft.save/delete`, `git.init/add/reset/commit/branch.create/branch.delete/checkout/remote.set/remote.remove/conflict/resolve`, `ssh.keys.generate/import/delete`, `ssh.hostkey.delete`, `secrets.token.set/delete` | 20 s |
 | User-wait | `saf.*`, `storage.requestPermission`, `root.request`, `ssh.hostkey.answer` | none (user-driven; cancellable) |
 | Long, streamed | `proc.run` | reply on start within 10 s; then events, no overall timeout |
 | Long Git | `git.clone/fetch/pull/push` | **none**: the reply is the finished operation; `git.progress` in the meantime; cancel with `git.cancel` |
 | Search | `fs.search` | 60 s (the reply is the summary after the stream) |
 | Control | `fs.search.cancel`, `git.cancel` | 2 s |
-| Install | `runtime.install` | no client timeout: the host replies when the install finishes (Task 25 will move the reply to the start); cancel with `runtime.cancel` |
+| Install | `runtime.install`, `runtime.repair` | reply on start within 10 s (`{ id, started }`); then `runtime.progress` events and one terminal `runtime.result`; no overall client timeout; cancel with `runtime.cancel` |
+| Update | `update.install` | reply on start within 10 s (`{ started }`); then `update.progress` events and one terminal `update.result`; no overall client timeout; cancel with `update.cancel` |
 
 Git notes:
 
@@ -136,9 +137,10 @@ has a UI catalog entry (`web/src/errors/catalog.ts`, Task 12).
 | Method | Payload → Reply | Status | Notes |
 |---|---|---|---|
 | `app.ping` | `{}` → `{}` | live | Attach check |
-| `app.info` | `{}` → `{ version, webview, abi, androidSdk, pageSize, rooted }` | live (fields added in Task 17) | Used by degraded-mode detection and diagnostics |
+| `app.info` | `{}` → `{ app, version, mode, androidSdk, androidRelease, abi, webview, workspace, theme }` | live | Used by the shell, degraded-mode detection and diagnostics |
 | `app.theme.get` / `app.theme.set` | `{ mode? }` → `{ mode, effective }` | live | Syncs system bars |
-| `app.diagnostics` | `{}` → `{ report }` | planned (Task 27) | Redacted text report |
+| `app.diagnostics` | `{}` → `{ report }` | live (Task 27) | Redacted plain-text support report; Copy/Share in Diagnostics |
+| `app.share` | `{ text }` → `{ shared }` | live (Task 27) | Opens the system share chooser; redacts `text` again before sending |
 | `storage.info` | `{}` → `{ hasPermission, internalStorage, downloads, documents, workspace }` | live | Shape kept from v0; Task 27 may extend |
 | `storage.requestPermission` | `{}` → `{ granted }` | live | User-wait |
 | `saf.open` | `{ mime? }` → `{ name, uri, content, size }` (or `null` on cancel) | live | Copy-in; 4 MB cap |
@@ -171,10 +173,12 @@ has a UI catalog entry (`web/src/errors/catalog.ts`, Task 12).
 | `term.resize` | `{ sessionId, cols, rows }` → `{ ok }` | live | SIGWINCH |
 | `term.ack` | `{ sessionId, bytes }` → `{ ok }` | live (Task 6) | Backpressure credit; 256 KB window |
 | `term.close` | `{ sessionId }` → `{ closed }` | live | Kills the process group (via `su` for root sessions) |
-| `proc.run` | `{ cwd, argv[], env?, timeoutMs?, root? }` → `{ jobId, pid }` | live (`root` Task 18) | Events `proc.stdout/stderr/exit`; env keys allowlisted; no timeout by default |
+| `proc.run` | `{ cwd, argv[], env?, timeoutMs?, root?, stdin? }` → `{ jobId, pid }` | live (`root` Task 18, `stdin` 2026-11-25) | Events `proc.stdout/stderr/exit`; env keys allowlisted; no timeout by default. `stdin: false` (default) closes the child's stdin at once so `cat`/`input()` cannot block forever; `stdin: true` keeps the pipe open for `proc.stdin` |
+| `proc.stdin` | `{ jobId, data }` → `{ written }` | live (2026-11-25) | UTF-8 text to a job started with `stdin: true`; `written: false` when the job is gone or the pipe is closed. The reply waits for the child to read (pipe backpressure), so the client timeout still applies |
 | `proc.cancel` | `{ jobId }` → `{}` | live (grace period Task 6) | SIGTERM → 2 s → SIGKILL on the group |
-| `root.status` | `{}` → `{ available, granted, enabled }` | planned (Task 17) | Never prompts |
-| `root.request` | `{}` → `{ granted }` | planned (Task 17) | User-wait; `E_ROOT_UNAVAILABLE` / `E_ROOT_DENIED` |
+| `root.status` | `{}` → `{ available, granted, enabled }` | live (Task 17) | Never prompts |
+| `root.request` | `{}` → `{ granted }` | live (Task 17) | User-wait; `E_ROOT_UNAVAILABLE` / `E_ROOT_DENIED` |
+| `root.disable` | `{}` → `{ available, granted, enabled }` | live (Task 17) | Clears the preference, ends root sessions and jobs, never prompts |
 | `git.init` | `{ path?, branch? }` → `GitStatusReply` | live (Task 19–23) | Creates `.git`; default branch from config or `main` |
 | `git.status` | `{ path? }` → `GitStatusReply` | live (Task 19–23) | Groups staged / changed / untracked / conflicts; ahead/behind from upstream |
 | `git.add` | `{ path?, paths[] }` → `GitStatusReply` | live (Task 19–23) | Paths are repo-relative; `.`/`*` staged by the UI as individual paths |
@@ -206,15 +210,56 @@ has a UI catalog entry (`web/src/errors/catalog.ts`, Task 12).
 | `secrets.token.set` | `{ host, token }` → `GitOk` | live (Task 19–23) | Generic token slot, keyed by `host` |
 | `secrets.token.delete` | `{ host }` → `GitOk` | live (Task 19–23) | |
 | `secrets.token.list` | `{}` → `SecretHostsReply` | live (Task 19–23) | Keys only, never values |
-| `runtime.catalog` | `{}` → `[{ id, version, size, installed, healthy }]` | planned (Task 25) | Manifest-verified |
-| `runtime.install` | `{ id }` → event stream `runtime.progress`, then `{ id, installed }` | live (bundled installer; Task 25 replaces it) | `E_BUSY` while an id is installing |
-| `runtime.cancel` | `{ id }` → `{ cancelling }` | live | Flags the running install; polled between chunks |
-| `runtime.uninstall` / `runtime.repair` | `{ id }` → `{}` | planned (Task 25) | |
+| `runtime.catalog` | `{}` → `[{ id, version, versionCode, installed, healthy, installedVersionCode }]` | live (Task 25) | Manifest-verified; `healthy` checks the promised executables |
+| `runtime.install` | `{ id }` → `{ id, started }` at start, then `runtime.progress` events and one `runtime.result` | live (Task 25) | `E_BUSY` while an id is installing |
+| `runtime.cancel` | `{ id }` → `{ cancelling }` | live | Flags the running job; polled during download, extract, configure and health |
+| `runtime.repair` | `{ id }` → `{ id, started }`, then events as `runtime.install` | live (Task 25) | Keeps the current tree until the new one passes its health check |
+| `runtime.uninstall` | `{ id }` → `{}` | live (Task 25) | Removes the tree only when its marker names `id`; clears the rollback counter |
+| `update.check` | `{}` → `{ available, currentVersion, versionName?, versionCode?, notes?, url?, sha256?, size? }` | live (Task 28) | Fetches and verifies the signed `release.json`; `available` compares version codes |
+| `update.install` | `{ url, sha256, size, versionCode }` → `{ started }`, then `update.progress` events and one `update.result` | live (Task 28) | Downloads, checks SHA-256/size/package/version/signer set, then opens the system installer |
+| `update.cancel` | `{}` → `{ cancelling }` | live (Task 28) | Flags the running download; safe when idle |
 | `language.list` | `{}` → `[{ id, name, extensions[], runtimeId, hasRepl, template }]` | planned (Task 30) | Language providers (D-017); Python is the first |
-| `trust.check` / `trust.grant` | `{ project, action }` → `{ trusted }` | planned (Task 26) | Scripts, pip, venv, Git hooks |
+| `trust.check` | `{ project?, action, path? }` → `{ trusted, action, fingerprint }` | live (Task 26) | Scripts, pip, venv, Git hooks; host computes the fingerprint |
+| `trust.grant` | `{ project?, action, path? }` → `{ trusted: true, action, fingerprint }` | live (Task 26) | Remembers the decision for the current files |
+| `trust.revoke` | `{ project?, action? }` → `{ trusted: false }` | live (Task 26) | Forgets one action or the whole project |
+| `python.status` | `{ project? }` → `PythonStatusReply` | live (Task 26) | Runtime, `.venv`, `requirements.txt`, aliases |
+| `python.venv.create` | `{ project? }` → `{ created, status }` | live (Task 26) | Requires a `venv` trust grant; reply on finish |
+| `python.venv.remove` | `{ project? }` → `PythonStatusReply` | live (Task 26) | Removes only the project's `.venv` |
+| `python.requirements.install` | `{ project? }` → `{ ok, exitCode, output }` + `python.install` events | live (Task 26) | Requires a `pip` trust grant; streams pip lines |
 
-> **Runtime prototype codes.** The Python installer prototype (commit `1a279a2`) emits `E_BAD_MANIFEST`, `E_INTEGRITY` and `E_HEALTH_CHECK`. They are not in the table above yet. Task 25 decides whether to add `E_INTEGRITY` and `E_HEALTH_CHECK` to the `ErrorCode` enum (and the catalog) or map them onto existing codes. `runtime.install` currently replies when the install finishes and streams `runtime.progress` until
-then; the client has no default timeout for it (see Timeouts). Task 25 moves the reply to the start.
+> **Diagnostics (`app.diagnostics` / `app.share`).** The diagnostics reply is `{ "report": string }`.
+> `report` is plain text, already redacted on-device by `core/Redactor.kt`, and covers the device
+> model, Android release/SDK/security patch, ABIs, WebView, page size, root status, storage
+> free/total, heap limit, the active workspace, installed runtimes and the last crash. The web layer
+> appends its recent-error ring and runs its matching `redact()` again before Copy or Share. Copy
+> writes that text to the clipboard. Share calls `app.share` with `{ "text": string }`; the host
+> redacts it once more and opens the system chooser, replying `{ "shared": boolean }`. The browser
+> mock returns `false`, so the web layer falls back to `navigator.share` or Copy.
+
+> **Runtime events and codes.** `runtime.progress` carries `{ phase, bytes, total, message }` with
+> phases `preparing`, `download`, `verify`, `extract`, `configure`, `health`, `done`. The terminal
+> `runtime.result` is `{ id, ok, code?, message? }`; a failed install reports one of
+> `E_BAD_MANIFEST`, `E_INTEGRITY`, `E_HEALTH_CHECK`, `E_OFFLINE`, `E_DISK_FULL`, `E_CANCELLED`,
+> `E_NOT_FOUND`, `E_UNSUPPORTED` or `E_INTERNAL`. Installer text is never forwarded (it contains
+> app paths and archive names); the event carries fixed copy and the detail is logged with a
+> correlation id.
+>
+> **Manifest signing.** Each `assets/runtime/<id>.json` ships with `<id>.json.sig`, a detached
+> Ed25519 signature over the exact manifest bytes. The public key is compiled into the APK
+> (`RuntimeKeys`), so replacing the manifest inside a modified APK does not help. CI signs with
+> `RUNTIME_SIGNING_KEY` from the protected `python-runtime` environment; `scripts/sign-manifest.sh`
+> does the same locally. A manifest whose `versionCode` is below the recorded install is refused
+> (rollback protection).
+
+> **Release manifests.** `update.check` fetches `release.json` and `release.json.sig` from
+> `BuildConfig.UPDATE_MANIFEST_URL` (default: the latest GitHub release; `LEOCODE_UPDATE_URL`
+> overrides it at build time). The signature is Ed25519 over the exact bytes, verified against
+> `ReleaseKeys.RELEASE`; the manifest must also match this package and a supported `minSdk`.
+> `update.install` re-checks the SHA-256 and size, the APK's package and version code, and the
+> APK signer set against the installed app before it opens Android's package installer. A host
+> compromise therefore cannot install a different app or a differently signed build, and the user
+> still confirms in the system dialog. The installer permission is declared as
+> `REQUEST_INSTALL_PACKAGES`; LeoCode never installs silently.
 
 ## Git and SSH (Phase F, Tasks 19–23)
 
@@ -323,10 +368,12 @@ material. `E_INTERNAL` keeps its correlation id.
 | `git.progress` | `{ op, opId?, task, done, total }` — `op` is `clone`, `fetch`, `pull` or `push` | `git.clone/fetch/pull/push` |
 | `ssh.hostkey.prompt` | `{ promptId, host, port, keyType, fingerprintSha256, changed, previousFingerprint? }` | SSH connect; blocks until `ssh.hostkey.answer` or 120 s |
 | `runtime.progress` | `{ phase, bytes, total }` | `runtime.install` |
+| `update.progress` | `{ phase, bytes, total }` — `download`, `verify` or `install` | `update.install` |
+| `update.result` | `{ ok, code?, message? }` | `update.install` |
 | `saf.progress` | `{ phase: "import" \| "export" \| "restore", files, bytes }` | `saf.importTree` / `saf.exportWorkspace` / `saf.restoreArchive` |
 | `app.lowMemory` | `{}` | `onTrimMemory` |
 | `app.restored` | `{ reason: "renderer" \| "crash" }` | Task 8 — shows the "Restored after a problem" banner |
-| `root.lost` | `{ sessionId? }` | Task 18 — grant revoked mid-session |
+| `root.lost` | `{ sessionId?, jobId?, reason }` | Sent on the stream of the root terminal session or root job it concerns, when `su` refuses a new root operation (`denied`) or the grant is gone (`revoked`). A root shell that is already running keeps uid 0 after a revoke in Magisk; the loss shows up on the next root operation. |
 
 ## Versioning
 

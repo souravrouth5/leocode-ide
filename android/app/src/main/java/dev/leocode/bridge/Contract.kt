@@ -55,6 +55,53 @@ data class AppInfo(
     val theme: ThemeState
 )
 
+/** `app.diagnostics`: redacted support report (Task 27). */
+@Serializable
+data class DiagnosticsReply(val report: String)
+
+/** `app.share`: hand redacted text to the system share sheet (Task 27). */
+@Serializable
+data class ShareRequest(val text: String)
+
+@Serializable
+data class ShareReply(val shared: Boolean)
+
+/** `update.check`: signed release manifest result (Task 28). */
+@Serializable
+data class UpdateCheckReply(
+    val available: Boolean,
+    val currentVersion: String,
+    val versionName: String? = null,
+    val versionCode: Int? = null,
+    val notes: String? = null,
+    val url: String? = null,
+    val sha256: String? = null,
+    val size: Long? = null
+)
+
+/** `update.install`: the verified manifest fields the user agreed to. */
+@Serializable
+data class UpdateInstallRequest(
+    val url: String,
+    val sha256: String,
+    val size: Long,
+    val versionCode: Int
+)
+
+@Serializable
+data class UpdateInstallReply(val started: Boolean)
+
+/** Streamed while `update.install` downloads and verifies. */
+@Serializable
+data class UpdateProgress(val phase: String, val bytes: Long, val total: Long)
+
+/** Terminal event for `update.install`. */
+@Serializable
+data class UpdateResult(val ok: Boolean, val code: String? = null, val message: String? = null)
+
+@Serializable
+data class UpdateCancelReply(val cancelling: Boolean)
+
 // ---------------------------------------------------------------------- fs
 
 @Serializable
@@ -224,11 +271,19 @@ data class ProcRunRequest(
     val argv: List<String> = emptyList(),
     val cwd: String? = null,
     val env: Map<String, String> = emptyMap(),
-    val timeoutMs: Long? = null
+    val timeoutMs: Long? = null,
+    val root: Boolean = false,
+    val stdin: Boolean = false
 )
 
 @Serializable
 data class ProcRunReply(val jobId: String, val pid: Int)
+
+@Serializable
+data class ProcStdinRequest(val jobId: String? = null, val data: String = "")
+
+@Serializable
+data class ProcStdinReply(val written: Boolean)
 
 @Serializable
 data class ProcCancelRequest(val jobId: String? = null)
@@ -245,7 +300,12 @@ data class ProcExit(val code: Int)
 // -------------------------------------------------------------------- term
 
 @Serializable
-data class TermOpenRequest(val cwd: String? = null, val cols: Int? = null, val rows: Int? = null)
+data class TermOpenRequest(
+    val cwd: String? = null,
+    val cols: Int? = null,
+    val rows: Int? = null,
+    val root: Boolean = false
+)
 
 @Serializable
 data class TermOpenReply(val sessionId: String, val pid: Int)
@@ -296,6 +356,31 @@ data class TermData(val b64: String)
 
 @Serializable
 data class TermExit(val code: Int)
+
+// -------------------------------------------------------------------- root (Phase E, Task 17 & 18)
+
+@Serializable
+data class RootStatusReply(
+    val available: Boolean,
+    val granted: Boolean,
+    val enabled: Boolean
+)
+
+@Serializable
+data class RootRequestReply(
+    val granted: Boolean
+)
+
+/**
+ * Emitted when root privileges are lost or denied.
+ * [reason] is either "denied" (su refused a new root operation) or "revoked" (superuser grant was dropped).
+ */
+@Serializable
+data class RootLostEvent(
+    val sessionId: String? = null,
+    val jobId: String? = null,
+    val reason: String = "revoked"
+)
 
 // --------------------------------------------------------------------- saf
 
@@ -350,7 +435,26 @@ data class StoragePermissionReply(val granted: Boolean)
 data class RuntimeInstallRequest(val id: String? = null)
 
 @Serializable
-data class RuntimeInstallReply(val id: String, val installed: Boolean)
+data class RuntimeInstallReply(val id: String, val started: Boolean)
+
+/** Terminal event for `runtime.install` / `runtime.repair`. */
+@Serializable
+data class RuntimeResult(
+    val id: String,
+    val ok: Boolean,
+    val code: String? = null,
+    val message: String? = null
+)
+
+@Serializable
+data class RuntimeCatalogEntry(
+    val id: String,
+    val version: String,
+    val versionCode: Int,
+    val installed: Boolean,
+    val healthy: Boolean,
+    val installedVersionCode: Int? = null
+)
 
 @Serializable
 data class RuntimeProgress(val phase: String, val bytes: Long, val total: Long, val message: String)
@@ -360,6 +464,87 @@ data class RuntimeCancelRequest(val id: String? = null)
 
 @Serializable
 data class RuntimeCancelReply(val cancelling: Boolean)
+
+// ------------------------------------------------------------- trust/python
+// Task 26: per-project trust decisions and the Python environment.
+
+@Serializable
+data class TrustRequest(
+    val project: String? = null,
+    val action: String? = null,
+    /** The script for `script`, relative to the project; ignored by other actions. */
+    val path: String? = null
+)
+
+@Serializable
+data class TrustReply(
+    val trusted: Boolean,
+    val action: String,
+    val fingerprint: String
+)
+
+@Serializable
+data class TrustRevokeRequest(val project: String? = null, val action: String? = null)
+
+@Serializable
+data class PythonProjectRequest(val project: String? = null)
+
+@Serializable
+data class PythonStatusReply(
+    val runtimeInstalled: Boolean,
+    val runtimePython: String? = null,
+    val venvExists: Boolean,
+    val venvPath: String,
+    val venvPython: String? = null,
+    val requirementsExists: Boolean,
+    val requirementsPath: String? = null,
+    val requirementsHash: String? = null,
+    val requirementsInstalled: Boolean,
+    val aliasesReady: Boolean
+)
+
+@Serializable
+data class PythonVenvReply(val created: Boolean, val status: PythonStatusReply)
+
+@Serializable
+data class PythonRequirementsReply(val ok: Boolean, val exitCode: Int, val output: String)
+
+@Serializable
+data class PythonInstallEvent(val data: String)
+
+// ----------------------------------------------------------------- language (Task 30)
+
+@Serializable
+data class LanguageDescriptor(
+    val id: String,
+    val displayName: String,
+    val extensions: List<String>,
+    val runtimeId: String? = null,
+    val supportsRepl: Boolean = false,
+    val trustTriggers: List<String> = emptyList(),
+    val templateFiles: List<String> = emptyList(),
+    val requiresRuntime: Boolean = false
+)
+
+@Serializable
+data class LanguageListReply(
+    val languages: List<LanguageDescriptor> = emptyList()
+)
+
+@Serializable
+data class LanguagePlanRequest(
+    val file: String,
+    val project: String? = null
+)
+
+@Serializable
+data class LanguagePlanReply(
+    val languageId: String,
+    val argv: List<String>,
+    val env: Map<String, String> = emptyMap(),
+    val cwd: String? = null,
+    val trustAction: String? = null
+)
 
 // ----------------------------------------------------------------- secrets
 

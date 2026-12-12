@@ -2,7 +2,16 @@ import { createStore, type StoreApi } from "zustand/vanilla"
 import type { Bridge, ProcessEvent, RunHandle } from "../../bridge"
 import type { NotificationsState } from "../../notifications/notificationsStore"
 import type { EditorState } from "../editor/editorStore"
+import type { PythonState } from "../python/pythonStore"
+import type { LanguageState } from "../language/languageStore"
+import type { RootState } from "../root/rootStore"
 import { baseName, dirName, isDirty } from "../editor/model"
+import { editorCommand } from "../editor/commands"
+import {
+  parseTraceback,
+  type ErrorSummary,
+  type ParsedTraceback
+} from "./traceback"
 
 export interface RunSegment {
   stream: "stdout" | "stderr"
@@ -15,6 +24,12 @@ export interface RunView {
   exitCode: number | null
   segments: RunSegment[]
   hint: string | null
+  startedAt?: number | null
+  durationMs?: number | null
+  errorSummary?: ErrorSummary | null
+  traceback?: ParsedTraceback | null
+  jobId?: string | null
+  rootLost?: boolean
 }
 
 export interface RunState {
@@ -23,6 +38,9 @@ export interface RunState {
   sheetOpen: boolean
   /** True from the tap until the process has spawned (W-14). */
   starting: boolean
+  /** Whether to execute process with root privileges (Task 18). */
+  runAsRoot: boolean
+  setRunAsRoot(enabled: boolean): void
   runFile(): Promise<void>
   /** Ask the host to kill the process group; the sheet stays open. */
   stop(): void
@@ -34,6 +52,12 @@ export interface RunState {
   close(): void
   /** Forget the cached `python3 --version` probe (W-13). */
   invalidatePythonProbe(): void
+  /** Send stdin text to running process or simulate input (Task 31). */
+  sendInput(text: string): void
+  /** Jump to file and line in the editor (Task 31). */
+  jumpToFile(path: string, line?: number): Promise<void>
+  /** Bind the root store to coordinate live root process tracking. */
+  bindRootStore?(rootStore: StoreApi<RootState>): void
 }
 
 export type RunStore = StoreApi<RunState> & {
@@ -45,10 +69,19 @@ export type RunStore = StoreApi<RunState> & {
 export const RUN_LIMIT = 200_000
 
 export const PYTHON_HINT =
-  "Python is not installed on this device yet. The bundled CPython runtime is the next milestone — use the Terminal for shell work until then."
+  "Python is not installed on this device yet. Open Runtimes, install Python, then run the file again."
 
-export const runKind = (path: string): "python" | "shell" | null => {
-  const lower = path.toLowerCase()
+export const runKind = (path: string, language?: StoreApi<LanguageState>): string | null => {
+  const name = baseName(path)
+  const langState = language?.getState()
+  if (langState?.loaded) {
+    const provider = langState.findForFile(name)
+    if (provider) return provider.id
+    const lower = name.toLowerCase()
+    if (lower.endsWith(".sh") || lower.endsWith(".bash")) return "shell"
+    return null
+  }
+  const lower = name.toLowerCase()
   if (lower.endsWith(".py")) return "python"
   if (lower.endsWith(".sh") || lower.endsWith(".bash")) return "shell"
   return null
@@ -58,14 +91,19 @@ interface RunDeps {
   bridge: Bridge
   editor: StoreApi<EditorState>
   notifications: StoreApi<NotificationsState>
+  python: StoreApi<PythonState>
+  language?: StoreApi<LanguageState>
+  workspaceRoot?: string | (() => string | null)
+  root?: StoreApi<RootState>
 }
 
 export function createRunStore(deps: RunDeps): RunStore {
-  const { bridge, editor, notifications } = deps
+  const { bridge, editor, notifications, python, language } = deps
+  let boundRootStore: StoreApi<RootState> | null = deps.root ?? null
+  let runningRoot = false
   let handle: RunHandle | null = null
   let buffer: RunSegment[] = []
   let frame: number | null = null
-  let pythonReady: boolean | null = null
   /** Identifies the run that owns `buffer`/`handle`; stale events are dropped. */
   let runSeq = 0
   let activeRunId: number | null = null
@@ -78,6 +116,21 @@ export function createRunStore(deps: RunDeps): RunStore {
   }
 
   const store = createStore<RunState>((set, get) => {
+    bridge.onRootLost?.((event) => {
+      const current = get().run
+      if (!current) return
+      if (event.jobId && event.jobId === current.jobId) {
+        if (runningRoot) {
+          runningRoot = false
+          boundRootStore?.getState().rootProcessEnded()
+        }
+        set((state) => ({
+          ...state,
+          run: state.run ? { ...state.run, running: false, rootLost: true } : null
+        }))
+      }
+    })
+
     const flush = () => {
       frame = null
       const pending = buffer
@@ -128,17 +181,50 @@ export function createRunStore(deps: RunDeps): RunStore {
       activeRunId = null
       flush()
       handle = null
-      set((state) =>
-        state.run
-          ? { ...state, run: { ...state.run, running: false, exitCode, hint: state.run.hint ?? hint } }
-          : state
-      )
+      if (runningRoot) {
+        runningRoot = false
+        boundRootStore?.getState().rootProcessEnded()
+      }
+      set((state) => {
+        if (!state.run) return state
+        const durationMs =
+          state.run.startedAt !== null && state.run.startedAt !== undefined
+            ? Math.max(0, Date.now() - state.run.startedAt)
+            : null
+        const allText = state.run.segments.map((s) => s.text).join("")
+        const root =
+          typeof deps.workspaceRoot === "function"
+            ? deps.workspaceRoot() ?? undefined
+            : deps.workspaceRoot
+        const parsed = parseTraceback(allText, root)
+        let errorSummary = parsed.error
+        if (!errorSummary && hint) {
+          const hintParsed = parseTraceback(hint, root)
+          if (hintParsed.error) errorSummary = hintParsed.error
+        }
+        return {
+          ...state,
+          run: {
+            ...state.run,
+            running: false,
+            exitCode,
+            hint: state.run.hint ?? hint,
+            durationMs,
+            errorSummary,
+            traceback: parsed
+          }
+        }
+      })
     }
 
     return {
       run: null,
       sheetOpen: false,
       starting: false,
+      runAsRoot: false,
+      setRunAsRoot(enabled: boolean) {
+        set({ runAsRoot: enabled })
+      },
 
       async runFile() {
         // One spawn at a time: two quick taps must not start two processes (W-14).
@@ -150,12 +236,14 @@ export function createRunStore(deps: RunDeps): RunStore {
           const doc = path ? state.docs.find((item) => item.path === path) : undefined
           if (!doc) return
           const name = baseName(doc.path)
-          const kind = runKind(name)
+          const kind = runKind(name, language)
+          const provider = language?.getState().findForFile(name)
+
           if (!kind) {
             notifications.getState().enqueue({
               kind: "warning",
-              message: "LeoCode can only run .py and .sh files right now",
-              detail: `${name} needs an interpreter that is not installed`,
+              message: "LeoCode can only run files with a registered language provider (such as .py and .sh)",
+              detail: `${name} has no runner available`,
               durationMs: 6_000
             })
             return
@@ -163,17 +251,57 @@ export function createRunStore(deps: RunDeps): RunStore {
           // Never run stale bytes: persist the buffer first when it differs from disk.
           if (isDirty(doc) && !(await editor.getState().save(doc.path))) return
 
-          // `python3` is either present or not, but an install can land while the
-          // app is open: re-probe until it succeeds instead of caching "missing"
-          // for the whole session (W-13).
-          if (kind === "python" && pythonReady !== true) {
-            try {
-              pythonReady = (await bridge.run(["python3", "--version"], ".", () => {})) === 0
-            } catch {
-              pythonReady = false
+          // Task 26/30: every runnable file is project code, so ask for trust and
+          // resolve the project environment before spawning anything.
+          let plan: { interpreter?: string; argv?: string[]; env?: Record<string, string> } | null = null
+          if (kind === "python") {
+            const prepared = await python.getState().prepareForRun(doc.path)
+            if ("hint" in prepared) {
+              set({
+                sheetOpen: true,
+                run: {
+                  title: name,
+                  running: false,
+                  exitCode: null,
+                  segments: [],
+                  hint: prepared.hint
+                }
+              })
+              return
             }
-          }
-          if (kind === "python" && !pythonReady) {
+            plan = prepared
+          } else if (provider) {
+            const trustAction = provider.trustTriggers?.[0] ?? "script"
+            if (!(await python.getState().trust(trustAction as any, doc.path))) {
+              set({
+                sheetOpen: true,
+                run: {
+                  title: name,
+                  running: false,
+                  exitCode: null,
+                  segments: [],
+                  hint: "This script was not trusted, so it was not run."
+                }
+              })
+              return
+            }
+            try {
+              const planned = await bridge.languagePlan({ file: name })
+              plan = { argv: planned.argv, env: planned.env }
+            } catch (err) {
+              set({
+                sheetOpen: true,
+                run: {
+                  title: name,
+                  running: false,
+                  exitCode: null,
+                  segments: [],
+                  hint: (err as Error).message
+                }
+              })
+              return
+            }
+          } else if (!(await python.getState().trust("script", doc.path))) {
             set({
               sheetOpen: true,
               run: {
@@ -181,41 +309,73 @@ export function createRunStore(deps: RunDeps): RunStore {
                 running: false,
                 exitCode: null,
                 segments: [],
-                hint: PYTHON_HINT
+                hint: "This script was not trusted, so it was not run."
               }
             })
             return
           }
 
+          const isRoot = get().runAsRoot
           const runId = ++runSeq
           activeRunId = runId
           handle = null
           buffer = []
           cancelFrame()
+          const startedAt = Date.now()
+          if (isRoot) {
+            runningRoot = true
+            boundRootStore?.getState().rootProcessStarted()
+          }
           set({
             // The spawn is done: a second tap may reopen the sheet from here (W-14).
             starting: false,
             sheetOpen: true,
-            run: { title: name, running: true, exitCode: null, segments: [], hint: null }
+            run: {
+              title: name,
+              running: true,
+              exitCode: null,
+              segments: [],
+              hint: null,
+              startedAt,
+              durationMs: null,
+              errorSummary: null,
+              traceback: null,
+              jobId: null,
+              rootLost: false
+            }
           })
 
-          const argv = kind === "python" ? ["python3", name] : ["/system/bin/sh", name]
+          const argv = plan?.argv ?? (plan?.interpreter ? [plan.interpreter, name] : ["/system/bin/sh", name])
           try {
+            const runOptions = {
+              ...(plan?.env ? { env: plan.env } : {}),
+              root: get().runAsRoot,
+              stdin: true
+            }
             const code = await bridge.run(
               argv,
               dirName(doc.path),
               queueFor(runId),
               (next) => {
                 // A handle from a run that is already over must not be installed.
-                if (activeRunId === runId) handle = next
-                else next.cancel()
-              }
+                if (activeRunId === runId) {
+                  handle = next
+                  set((state) => ({
+                    ...state,
+                    run: state.run ? { ...state.run, jobId: next.jobId ?? null } : null
+                  }))
+                } else {
+                  next.cancel()
+                }
+              },
+              runOptions
             )
             finish(runId, code, null)
           } catch (error) {
             // The run sheet is the error surface here; it shows the message and hint.
             const message = (error as Error).message
-            finish(runId, null, kind === "python" ? `${message}\n\n${PYTHON_HINT}` : message)
+            const hint = kind === "python" ? `${message}\n\n${PYTHON_HINT}` : message
+            finish(runId, null, hint)
           }
         } finally {
           set((current) => (current.starting ? { starting: false } : current))
@@ -235,6 +395,10 @@ export function createRunStore(deps: RunDeps): RunStore {
       },
 
       close() {
+        if (runningRoot) {
+          runningRoot = false
+          boundRootStore?.getState().rootProcessEnded()
+        }
         // "Stop all" / teardown keeps the old cancel-on-close behaviour.
         handle?.cancel()
         handle = null
@@ -244,8 +408,31 @@ export function createRunStore(deps: RunDeps): RunStore {
         set({ run: null, sheetOpen: false, starting: false })
       },
 
+      bindRootStore(rootStore: StoreApi<RootState>) {
+        boundRootStore = rootStore
+      },
+
       invalidatePythonProbe() {
-        pythonReady = null
+        // A fresh runtime/venv can land while the app is open; drop the cached
+        // status so the next Run sees it (W-13).
+        void python.getState().refresh()
+      },
+
+      sendInput(text: string) {
+        const current = get().run
+        if (!current || !current.running) return
+        const line = text.endsWith("\n") ? text : text + "\n"
+        handle?.write?.(line)
+        buffer.push({ stream: "stdout", text: line })
+        flush()
+      },
+
+      async jumpToFile(path: string, line?: number) {
+        await editor.getState().openFile(path)
+        if (line !== undefined) {
+          editorCommand("gotoLine", line)
+          editorCommand("gotoPosition", { line, col: 1 })
+        }
       }
     }
   })

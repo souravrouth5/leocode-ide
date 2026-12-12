@@ -28,9 +28,25 @@ import type {
   GitStream,
   GitSyncRequest,
   GitSyncResult,
+  LanguageDescriptor,
+  LanguageListReply,
+  LanguagePlanRequest,
+  LanguagePlanReply,
   ProcessEvent,
+  PythonProjectRequest,
+  PythonRequirementsResult,
+  PythonStatus,
+  PythonVenvResult,
   ReadChunk,
+  RootLostEvent,
+  RootRequestResult,
+  RootStatus,
   RunHandle,
+  RunOptions,
+  TrustReply,
+  TrustRequest,
+  TrustRevokeRequest,
+  RuntimeCatalogEntry,
   RuntimeInstallHandle,
   RuntimeInstallProgress,
   SafDocument,
@@ -52,6 +68,10 @@ import type {
   ThemeMode,
   ThemeState,
   TreeImportResult,
+  UpdateCheck,
+  UpdateInstallHandle,
+  UpdateInstallRequest,
+  UpdateProgress,
   WorkspaceInfo,
   WorkspaceList,
   WorkspaceRef,
@@ -255,6 +275,8 @@ export class MockBridge implements Bridge {
   readonly mode = "mock" as const
   private nodes = new Map<string, Node>(SEED)
   private themeListeners = new Set<(state: ThemeState) => void>()
+  private readonly runtimeInstalled = new Map<string, boolean>()
+
   private mode_: ThemeMode
   private workspaces: WorkspaceInfo[] = [
     {
@@ -304,6 +326,32 @@ export class MockBridge implements Bridge {
       webview: navigator.userAgent,
       theme: this.themeState()
     }
+  }
+
+  async diagnostics(): Promise<string> {
+    return [
+      "LeoCode diagnostics",
+      "App       : LeoCode 0.0.1-mock (mock)",
+      "Package   : dev.leocode",
+      "Device    : Browser Mock",
+      "Android   : mock (SDK 0, patch unknown)",
+      "ABIs      : wasm",
+      "WebView   : browser",
+      "Page size : 4096 bytes (mock)",
+      "Root      : not detected",
+      "Storage   : 4096 MB free / 8192 MB total",
+      "Heap max  : 256 MB",
+      "Workspace : Workspace (default)",
+      "Runtimes  :",
+      "  python 3.14.10 (versionCode 31410) installed=false healthy=false",
+      "Last crash:",
+      "  none"
+    ].join("\n")
+  }
+
+  /** No system share sheet in mock mode; DiagnosticsSheet falls back to copy. */
+  async shareText(): Promise<boolean> {
+    return false
   }
 
   async list(path: string): Promise<FileEntry[]> {
@@ -1530,7 +1578,36 @@ export class MockBridge implements Bridge {
     return () => this.themeListeners.delete(listener)
   }
 
-  async openTerminal(_options: TerminalOptions): Promise<TerminalHandle | null> {
+  async openTerminal(options: TerminalOptions): Promise<TerminalHandle | null> {
+    if (options.root) {
+      if (!this.rootEnabled) {
+        throw new BridgeError("E_ROOT_DENIED", "root mode is not enabled")
+      }
+      const sessionId = `mock-term-${++this.mockSessionSeq}`
+      let alive = true
+      const session = {
+        close: () => {
+          if (!alive) return
+          alive = false
+          options.onExit(-1)
+        }
+      }
+      this.mockRootSessions.set(sessionId, session)
+      const handle: TerminalHandle = {
+        sessionId,
+        get alive() {
+          return alive
+        },
+        write: (_data) => {},
+        resize: (_cols, _rows) => {},
+        close: () => {
+          session.close()
+          this.mockRootSessions.delete(sessionId)
+        },
+        detach: () => {}
+      }
+      return handle
+    }
     return null
   }
 
@@ -1542,13 +1619,26 @@ export class MockBridge implements Bridge {
     return []
   }
 
+  lastRunOptions?: RunOptions
+
   async run(
     argv: string[],
     cwd: string,
     onEvent: (event: ProcessEvent) => void,
-    onStart?: (handle: RunHandle) => void
+    onStart?: (handle: RunHandle) => void,
+    _options?: RunOptions
   ): Promise<number> {
-    onStart?.({ cancel: () => {} })
+    this.lastRunOptions = _options
+    if (_options?.root && !this.rootEnabled) {
+      throw new BridgeError("E_ROOT_DENIED", "root mode is not enabled")
+    }
+    onStart?.({
+      jobId: "mock-job-1",
+      cancel: () => {},
+      // The mock runtime exits immediately and never reads stdin; the run store
+      // echoes the sent line into the sheet, which is what dev mode shows.
+      write: () => {}
+    })
     const emit = (data: string, stream: ProcessEvent["stream"] = "stdout") =>
       onEvent({ stream, data })
 
@@ -1584,6 +1674,12 @@ export class MockBridge implements Bridge {
       return 0
     }
 
+    if (this.mockLanguages.some((l) => l.id === cmd) && args[0]) {
+      emit(`running ${join(cwd, args[0])} in mock ${cmd}…\n`)
+      emit(`Hello from mock ${cmd}!\n`)
+      return 0
+    }
+
     if ((cmd === "sh" || cmd === "/system/bin/sh") && args[0] === "-c" && args[1]) {
       const script = args[1]
       if (script.includes("toybox")) {
@@ -1612,6 +1708,165 @@ export class MockBridge implements Bridge {
   }
 
   // --------------------------------------------------------------- runtimes
+
+  async repairRuntime(
+    id: string,
+    onProgress: (progress: RuntimeInstallProgress) => void,
+    onStart?: (handle: RuntimeInstallHandle) => void
+  ): Promise<void> {
+    // The real host keeps the old tree until the new one is healthy; the mock
+    // simply runs the same phase sequence again.
+    return this.installRuntime(id, onProgress, onStart)
+  }
+
+  async catalogRuntimes(): Promise<RuntimeCatalogEntry[]> {
+    const installed = this.runtimeInstalled.get("python") ?? false
+    return [
+      {
+        id: "python",
+        version: "3.14.10",
+        versionCode: 31410,
+        installed,
+        healthy: installed,
+        installedVersionCode: installed ? 31410 : null
+      }
+    ]
+  }
+
+  async uninstallRuntime(id: string): Promise<void> {
+    if (id !== "python") {
+      throw new BridgeError("E_NOT_FOUND", `${id} is not installed`)
+    }
+    if (!(this.runtimeInstalled.get(id) ?? false)) {
+      throw new BridgeError("E_NOT_FOUND", `${id} is not installed`)
+    }
+    this.runtimeInstalled.set(id, false)
+  }
+
+  /** The mock is always current; it never downloads an APK. */
+  async checkForUpdate(): Promise<UpdateCheck> {
+    return {
+      available: false,
+      currentVersion: "0.0.1-mock",
+      versionName: "0.0.1-mock",
+      versionCode: 1,
+      notes: "Mock mode does not update itself.",
+      url: null,
+      sha256: null,
+      size: null
+    }
+  }
+
+  async installUpdate(
+    _request: UpdateInstallRequest,
+    _onProgress: (progress: UpdateProgress) => void,
+    _onStart?: (handle: UpdateInstallHandle) => void
+  ): Promise<void> {
+    throw new BridgeError("E_UNSUPPORTED", "the browser mock cannot install an APK")
+  }
+
+  // ------------------------------------------------------ trust (Task 26)
+
+  async trustCheck(_request: TrustRequest): Promise<TrustReply> {
+    return { trusted: true, action: _request.action ?? "script", fingerprint: "mock" }
+  }
+
+  async trustGrant(request: TrustRequest): Promise<TrustReply> {
+    return { trusted: true, action: request.action ?? "script", fingerprint: "mock" }
+  }
+
+  async trustRevoke(request: TrustRevokeRequest): Promise<TrustReply> {
+    return { trusted: false, action: request.action ?? "", fingerprint: "" }
+  }
+
+  // ----------------------------------------------------- python (Task 26)
+
+  private mockPythonStatus(): PythonStatus {
+    return {
+      runtimeInstalled: true,
+      runtimePython: "python3",
+      venvExists: true,
+      venvPath: ".venv",
+      venvPython: "python3",
+      requirementsExists: false,
+      requirementsPath: null,
+      requirementsHash: null,
+      requirementsInstalled: false,
+      aliasesReady: true
+    }
+  }
+
+  async pythonStatus(_request?: PythonProjectRequest): Promise<PythonStatus> {
+    return this.mockPythonStatus()
+  }
+
+  async pythonCreateVenv(_request?: PythonProjectRequest): Promise<PythonVenvResult> {
+    return { created: false, status: this.mockPythonStatus() }
+  }
+
+  async pythonRemoveVenv(_request?: PythonProjectRequest): Promise<PythonStatus> {
+    return this.mockPythonStatus()
+  }
+
+  async pythonInstallRequirements(
+    _request: PythonProjectRequest | undefined,
+    onLine: (line: string) => void
+  ): Promise<PythonRequirementsResult> {
+    onLine("Requirement already satisfied (mock)")
+    return { ok: true, exitCode: 0, output: "Requirement already satisfied (mock)\n" }
+  }
+
+  // ---------------------------------------------------- language (Task 30)
+
+  private mockLanguages: LanguageDescriptor[] = [
+    {
+      id: "python",
+      displayName: "Python",
+      extensions: ["py"],
+      runtimeId: "python",
+      supportsRepl: true,
+      trustTriggers: ["script", "venv", "pip"],
+      templateFiles: ["main.py", "requirements.txt", ".gitignore", "README.md"],
+      requiresRuntime: true
+    }
+  ]
+
+  setMockLanguages(languages: LanguageDescriptor[]): void {
+    this.mockLanguages = [...languages]
+  }
+
+  async languageList(): Promise<LanguageListReply> {
+    return { languages: this.mockLanguages }
+  }
+
+  async languagePlan(request: LanguagePlanRequest): Promise<LanguagePlanReply> {
+    const ext = request.file.split(".").pop()?.toLowerCase() ?? ""
+    const provider = this.mockLanguages.find(lang => lang.extensions.map(e => e.toLowerCase()).includes(ext))
+    if (!provider) {
+      throw new BridgeError("E_UNSUPPORTED", `No language provider registered for file: ${request.file}`)
+    }
+    if (provider.id === "python") {
+      const status = this.mockPythonStatus()
+      const interpreter = status.venvPython ?? status.runtimePython ?? "/data/user/0/dev.leocode/files/usr/bin/python3"
+      return {
+        languageId: "python",
+        argv: [interpreter, request.file],
+        env: {
+          PATH: "/data/user/0/dev.leocode/files/usr/bin:/system/bin",
+          PYTHONHOME: "/data/user/0/dev.leocode/files/usr"
+        },
+        cwd: null,
+        trustAction: "script"
+      }
+    }
+    return {
+      languageId: provider.id,
+      argv: [provider.id, request.file],
+      env: {},
+      cwd: null,
+      trustAction: "script"
+    }
+  }
 
   async installRuntime(
     id: string,
@@ -1642,6 +1897,7 @@ export class MockBridge implements Bridge {
       onProgress(step)
       await new Promise((resolve) => setTimeout(resolve, 220))
     }
+    this.runtimeInstalled.set(id, true)
   }
 
   private themeState(): ThemeState {
@@ -1707,5 +1963,54 @@ export class MockBridge implements Bridge {
       name: filename,
       uri: `content://saf/${filename}`
     }
+  }
+
+  // ------------------------------------------------------------------ root (Tasks 17–18)
+
+  private rootAvailable = true
+  private rootGranted = false
+  private rootEnabled = false
+  private mockSessionSeq = 0
+  private readonly mockRootSessions = new Map<string, { close: () => void }>()
+  private readonly rootLostListeners = new Set<(event: RootLostEvent) => void>()
+
+  emitRootLost(event: RootLostEvent): void {
+    this.rootLostListeners.forEach((l) => l(event))
+  }
+
+  async rootStatus(): Promise<RootStatus> {
+    return {
+      available: this.rootAvailable,
+      granted: this.rootGranted,
+      enabled: this.rootEnabled
+    }
+  }
+
+  async rootRequest(): Promise<RootRequestResult> {
+    if (!this.rootAvailable) {
+      throw new BridgeError("E_ROOT_UNAVAILABLE", "root is not available")
+    }
+    this.rootGranted = true
+    this.rootEnabled = true
+    return { granted: true }
+  }
+
+  async rootDisable(): Promise<RootStatus> {
+    this.rootEnabled = false
+    this.rootGranted = false
+    for (const [, session] of this.mockRootSessions) {
+      session.close()
+    }
+    this.mockRootSessions.clear()
+    return {
+      available: this.rootAvailable,
+      granted: this.rootGranted,
+      enabled: this.rootEnabled
+    }
+  }
+
+  onRootLost(listener: (event: RootLostEvent) => void): () => void {
+    this.rootLostListeners.add(listener)
+    return () => this.rootLostListeners.delete(listener)
   }
 }

@@ -11,7 +11,7 @@ import java.io.Closeable
 import java.io.File
 
 /**
- * `proc.run` and `proc.cancel`, `docs/bridge-contract.md`.
+ * `proc.run`, `proc.stdin` and `proc.cancel`, `docs/bridge-contract.md`.
  *
  * Paths go through [PathJail]; child environments go through [ChildEnv]. Output
  * and the final exit event are streamed through the request [StreamSink].
@@ -20,11 +20,13 @@ class ProcHandler(
     private val workspace: Workspace,
     private val jail: PathJail,
     private val supervisor: ProcessSupervisor,
-    private val json: Json = BridgeJson.value
+    private val activeRoot: () -> File = { workspace.defaultWorkspace },
+    private val json: Json = BridgeJson.value,
+    private val rootManager: dev.leocode.core.RootManager? = null
 ) : StreamingBridgeHandler, Closeable {
 
     companion object {
-        val METHODS = setOf("proc.run", "proc.cancel")
+        val METHODS = setOf("proc.run", "proc.stdin", "proc.cancel")
         // No default timeout: a Run action may legitimately be a long server.
         private const val DEFAULT_TIMEOUT_MS = 0L
     }
@@ -37,6 +39,7 @@ class ProcHandler(
     override fun handle(method: String, payload: JsonObject, sink: StreamSink): JsonElement =
         when (method) {
             "proc.run" -> run(payload, sink)
+            "proc.stdin" -> stdin(payload)
             "proc.cancel" -> cancel(payload)
             else -> throw BridgeException(ErrorCode.E_UNKNOWN_METHOD, "unknown method: $method")
         }
@@ -54,11 +57,22 @@ class ProcHandler(
         val cwd = resolve(request.cwd ?: ".")
         if (!cwd.isDirectory) throw BridgeException(ErrorCode.E_NOT_DIR, "cwd is not a directory")
 
+        if (request.root) {
+            if (rootManager == null || !rootManager.isAvailable()) {
+                throw BridgeException(ErrorCode.E_ROOT_UNAVAILABLE, "root is not available")
+            }
+            if (!rootManager.canUseRoot()) {
+                throw BridgeException(ErrorCode.E_ROOT_DENIED, "root mode is not enabled")
+            }
+        }
+
         val spec = ProcessSupervisor.Spec(
             argv = request.argv,
             cwd = cwd,
             env = ChildEnv.build(emptyMap(), request.env),
-            timeoutMs = request.timeoutMs?.takeIf { it > 0 } ?: DEFAULT_TIMEOUT_MS
+            timeoutMs = request.timeoutMs?.takeIf { it > 0 } ?: DEFAULT_TIMEOUT_MS,
+            root = request.root,
+            stdin = request.stdin
         )
 
         val handle = try {
@@ -73,6 +87,12 @@ class ProcHandler(
                         "proc.exit",
                         json.encodeToJsonElement(ProcExit.serializer(), ProcExit(code))
                     )
+                },
+                onRootLost = { event ->
+                    sink.event(
+                        "root.lost",
+                        json.encodeToJsonElement(RootLostEvent.serializer(), event)
+                    )
                 }
             )
         } catch (e: Exception) {
@@ -82,6 +102,16 @@ class ProcHandler(
         return json.encodeToJsonElement(
             ProcRunReply.serializer(),
             ProcRunReply(handle.jobId, handle.pid)
+        )
+    }
+
+    private fun stdin(payload: JsonObject): JsonElement {
+        val request = json.decodePayload(ProcStdinRequest.serializer(), payload, "proc.stdin")
+        val jobId = request.jobId
+            ?: throw BridgeException(ErrorCode.E_BAD_ENVELOPE, "jobId is required")
+        return json.encodeToJsonElement(
+            ProcStdinReply.serializer(),
+            ProcStdinReply(supervisor.writeStdin(jobId, request.data))
         )
     }
 
@@ -96,7 +126,9 @@ class ProcHandler(
     }
 
     private fun resolve(raw: String): File = try {
-        jail.resolve(raw, workspace.defaultWorkspace)
+        // A relative cwd belongs to the active workspace, not the default one;
+        // Run in a non-default project otherwise executes from the wrong tree.
+        jail.resolve(raw, activeRoot())
     } catch (e: SecurityException) {
         throw BridgeException(ErrorCode.E_PATH_OUTSIDE_ROOT, "path is outside the allowed roots")
     }

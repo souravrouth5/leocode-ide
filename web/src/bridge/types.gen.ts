@@ -21,6 +21,9 @@ export const ERROR_CODES = [
   "E_BUSY",
   "E_NO_RUNTIME",
   "E_OFFLINE",
+  "E_BAD_MANIFEST",
+  "E_INTEGRITY",
+  "E_HEALTH_CHECK",
   "E_AUTH",
   "E_HOSTKEY_CHANGED",
   "E_ROOT_UNAVAILABLE",
@@ -79,6 +82,18 @@ export interface AppInfo {
   webview?: string
   workspace?: string
   theme: ThemeState
+}
+
+export interface DiagnosticsReply {
+  report: string
+}
+
+export interface ShareRequest {
+  text: string
+}
+
+export interface ShareReply {
+  shared: boolean
 }
 
 export interface FileEntry {
@@ -243,11 +258,22 @@ export interface ProcRunRequest {
   cwd?: string | null
   env?: Record<string, string>
   timeoutMs?: number | null
+  root?: boolean
+  stdin?: boolean
 }
 
 export interface ProcRunReply {
   jobId: string
   pid: number
+}
+
+export interface ProcStdinRequest {
+  jobId?: string | null
+  data?: string
+}
+
+export interface ProcStdinReply {
+  written: boolean
 }
 
 export interface ProcCancelRequest {
@@ -270,6 +296,7 @@ export interface TermOpenRequest {
   cwd?: string | null
   cols?: number | null
   rows?: number | null
+  root?: boolean
 }
 
 export interface TermOpenReply {
@@ -331,6 +358,22 @@ export interface TermData {
 
 export interface TermExit {
   code: number
+}
+
+export interface RootStatusReply {
+  available: boolean
+  granted: boolean
+  enabled: boolean
+}
+
+export interface RootRequestReply {
+  granted: boolean
+}
+
+export interface RootLostEvent {
+  sessionId?: string | null
+  jobId?: string | null
+  reason?: string
 }
 
 export interface SafOpenRequest {
@@ -408,7 +451,7 @@ export interface RuntimeInstallRequest {
 
 export interface RuntimeInstallReply {
   id: string
-  installed: boolean
+  started: boolean
 }
 
 export interface RuntimeProgress {
@@ -418,12 +461,105 @@ export interface RuntimeProgress {
   message: string
 }
 
+export interface RuntimeResult {
+  id: string
+  ok: boolean
+  code?: string | null
+  message?: string | null
+}
+
+export interface RuntimeCatalogEntry {
+  id: string
+  version: string
+  versionCode: number
+  installed: boolean
+  healthy: boolean
+  installedVersionCode?: number | null
+}
+
 export interface RuntimeCancelRequest {
   id?: string | null
 }
 
 export interface RuntimeCancelReply {
   cancelling: boolean
+}
+
+export interface TrustRequest {
+  project?: string | null
+  action?: string | null
+  path?: string | null
+}
+
+export interface TrustReply {
+  trusted: boolean
+  action: string
+  fingerprint: string
+}
+
+export interface TrustRevokeRequest {
+  project?: string | null
+  action?: string | null
+}
+
+export interface PythonProjectRequest {
+  project?: string | null
+}
+
+export interface PythonStatusReply {
+  runtimeInstalled: boolean
+  runtimePython?: string | null
+  venvExists: boolean
+  venvPath: string
+  venvPython?: string | null
+  requirementsExists: boolean
+  requirementsPath?: string | null
+  requirementsHash?: string | null
+  requirementsInstalled: boolean
+  aliasesReady: boolean
+}
+
+export interface PythonVenvReply {
+  created: boolean
+  status: PythonStatusReply
+}
+
+export interface PythonRequirementsReply {
+  ok: boolean
+  exitCode: number
+  output: string
+}
+
+export interface PythonInstallEvent {
+  data: string
+}
+
+export interface LanguageDescriptor {
+  id: string
+  displayName: string
+  extensions: string[]
+  runtimeId?: string | null
+  supportsRepl?: boolean
+  trustTriggers?: string[]
+  templateFiles?: string[]
+  requiresRuntime?: boolean
+}
+
+export interface LanguageListReply {
+  languages?: LanguageDescriptor[]
+}
+
+export interface LanguagePlanRequest {
+  file: string
+  project?: string | null
+}
+
+export interface LanguagePlanReply {
+  languageId: string
+  argv: string[]
+  env?: Record<string, string>
+  cwd?: string | null
+  trustAction?: string | null
 }
 
 export interface SafDocument {
@@ -702,6 +838,44 @@ export interface SshHostPrompt {
   fingerprintSha256: string
   changed?: boolean
   previousFingerprint?: string | null
+}
+
+export interface UpdateCheckReply {
+  available: boolean
+  currentVersion: string
+  versionName?: string | null
+  versionCode?: number | null
+  notes?: string | null
+  url?: string | null
+  sha256?: string | null
+  size?: number | null
+}
+
+export interface UpdateInstallRequest {
+  url: string
+  sha256: string
+  size: number
+  versionCode: number
+}
+
+export interface UpdateInstallReply {
+  started: boolean
+}
+
+export interface UpdateProgress {
+  phase: string
+  bytes: number
+  total: number
+}
+
+export interface UpdateResult {
+  ok: boolean
+  code?: string | null
+  message?: string | null
+}
+
+export interface UpdateCancelReply {
+  cancelling: boolean
 }
 
 export interface GitOk {
