@@ -118,6 +118,12 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" assembleDebug
 
+      # Gate 9 runs on hardware by hand; compile the androidTest source set here
+      # so a break is caught in CI instead of when someone plugs in a phone.
+      - name: Compile the instrumented test APK
+        working-directory: android
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" assembleDebugAndroidTest
+
       - name: Generated bridge types are up to date (Task 7 drift check)
         working-directory: android
         run: |

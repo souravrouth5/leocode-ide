@@ -149,4 +149,262 @@ class OrphanReaperTest {
         assertFalse("root-term file must be deleted", rootTerm.exists())
         assertFalse("normal proc file must be deleted", normalProc.exists())
     }
+
+    // --------------------------------------- leader already exited (L-06)
+
+    @Test
+    fun `kills the group when the leader exited but members remain`() {
+        val store = tempStore()
+        val file = pidFile(store, "term-3", "4242 777 term\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+        var members = listOf(4300, 4301)
+
+        val reaper = OrphanReaper(
+            store,
+            killGroupOnly = { pid, signal ->
+                signals += pid to signal
+                if (signal == 15) members = emptyList()
+            },
+            startTime = { null },
+            groupMembers = { pgrp -> if (pgrp == 4242) members else emptyList() },
+            leaderExists = { false },
+            sleep = {}
+        )
+
+        assertEquals(1, reaper.reap())
+        assertEquals(listOf(4242 to 15), signals)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `escalates to SIGKILL when the group outlives SIGTERM`() {
+        val store = tempStore()
+        pidFile(store, "term-4", "4242 777 term\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            killGroupOnly = { pid, signal -> signals += pid to signal },
+            startTime = { null },
+            groupMembers = { if (it == 4242) listOf(4300) else emptyList() },
+            leaderExists = { false },
+            sleep = {}
+        )
+
+        assertEquals(1, reaper.reap())
+        assertEquals(listOf(4242 to 15, 4242 to 9), signals)
+    }
+
+    @Test
+    fun `a gone leader with an empty group signals nothing`() {
+        val store = tempStore()
+        val file = pidFile(store, "term-5", "4242 777 term\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            kill = { pid, signal -> signals += pid to signal },
+            startTime = { null },
+            groupMembers = { emptyList() },
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue(signals.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a recycled leader is never signalled even when its group id is live`() {
+        val store = tempStore()
+        val file = pidFile(store, "term-6", "4242 777 term\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            kill = { pid, signal -> signals += pid to signal },
+            startTime = { 999L },
+            groupMembers = { listOf(5000) },
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue(signals.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a record from an earlier boot is dropped without a signal`() {
+        val store = tempStore()
+        val file = pidFile(store, "term-7", "4242 777 term boot-a\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            kill = { pid, signal -> signals += pid to signal },
+            startTime = { null },
+            groupMembers = { listOf(5000) },
+            currentBootId = { "boot-b" },
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue("a pre-reboot pid means nothing now", signals.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a same-boot record with no start time reaps its group`() {
+        val store = tempStore()
+        pidFile(store, "term-8", "4242 0 term boot-a\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+        var members = listOf(5000)
+
+        val reaper = OrphanReaper(
+            store,
+            killGroupOnly = { pid, signal ->
+                signals += pid to signal
+                if (signal == 15) members = emptyList()
+            },
+            startTime = { null },
+            groupMembers = { members },
+            currentBootId = { "boot-a" },
+            leaderExists = { false },
+            sleep = {}
+        )
+
+        assertEquals(1, reaper.reap())
+        assertEquals(listOf(4242 to 15), signals)
+    }
+
+    @Test
+    fun `an unreadable current boot id never resurrects a recorded group`() {
+        val store = tempStore()
+        val file = pidFile(store, "term-9", "4242 777 term boot-a\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            kill = { pid, signal -> signals += pid to signal },
+            startTime = { null },
+            groupMembers = { listOf(5000) },
+            currentBootId = { null },
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue(signals.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a live leader with an unreadable stat is not treated as gone`() {
+        val store = tempStore()
+        pidFile(store, "term-10", "4242 777 term boot-a\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            kill = { pid, signal -> signals += pid to signal },
+            startTime = { null },
+            groupMembers = { listOf(5000) },
+            currentBootId = { "boot-a" },
+            leaderExists = { true },
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue("an unreadable stat is not proof the leader is gone", signals.isEmpty())
+    }
+
+    @Test
+    fun `an ancient legacy pidfile is dropped without a signal`() {
+        val store = tempStore()
+        val file = pidFile(store, "term-11", "4242 777 term\n")
+        val stale = System.currentTimeMillis() - 25L * 60 * 60 * 1000
+        assertTrue(file.setLastModified(stale))
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            killGroupOnly = { pid, signal -> signals += pid to signal },
+            startTime = { null },
+            groupMembers = { listOf(5000) },
+            leaderExists = { false },
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue("a 25 h old pid cannot identify a live group", signals.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a legacy record whose start time is after this boot is dropped`() {
+        val store = tempStore()
+        val file = pidFile(store, "term-12", "4242 999999999 term\n")
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            killGroupOnly = { pid, signal -> signals += pid to signal },
+            startTime = { null },
+            groupMembers = { listOf(5000) },
+            uptimeTicks = { 1_000L },
+            leaderExists = { false },
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue("a start time above the uptime predates this boot", signals.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a pidfile this run just wrote is skipped and kept`() {
+        val store = tempStore()
+        val startedAt = System.currentTimeMillis()
+        val file = pidFile(store, "term-13", "4242 777 term boot-a\n")
+        assertTrue(file.setLastModified(startedAt))
+        val signals = mutableListOf<Pair<Int, Int>>()
+
+        val reaper = OrphanReaper(
+            store,
+            kill = { pid, signal -> signals += pid to signal },
+            startTime = { 777L },
+            currentBootId = { "boot-a" },
+            skipPidFilesNewerThan = startedAt,
+            sleep = {}
+        )
+
+        assertEquals(0, reaper.reap())
+        assertTrue("a live session of this run must not be signalled", signals.isEmpty())
+        assertTrue("the live session's pidfile must survive", file.exists())
+    }
+
+    @Test
+    fun `an old boot-id record is still reaped`() {
+        val store = tempStore()
+        pidFile(store, "term-14", "4242 777 term boot-a\n").setLastModified(
+            System.currentTimeMillis() - 25L * 60 * 60 * 1000
+        )
+        val signals = mutableListOf<Pair<Int, Int>>()
+        var members = listOf(5000)
+
+        val reaper = OrphanReaper(
+            store,
+            killGroupOnly = { pid, signal ->
+                signals += pid to signal
+                if (signal == 15) members = emptyList()
+            },
+            startTime = { null },
+            groupMembers = { members },
+            currentBootId = { "boot-a" },
+            leaderExists = { false },
+            sleep = {}
+        )
+
+        assertEquals("age must not apply to a boot-safe record", 1, reaper.reap())
+        assertEquals(listOf(4242 to 15), signals)
+    }
 }

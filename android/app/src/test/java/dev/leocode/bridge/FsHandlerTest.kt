@@ -690,4 +690,56 @@ class FsHandlerTest {
         statOf("b.txt", countingHandler)
         assertEquals(5, counting.calls)
     }
+
+    // --------------------------------------------- crash temp files (S-16)
+
+    @Test
+    fun `save leftovers are hidden only while their file exists`() {
+        val workspaceDir = workspace.defaultWorkspace
+        // a.txt does not exist: its temp is the only copy, so it stays visible.
+        val orphanTemp = File(workspaceDir, ".a.txt.6f1b1c1e-0000-4000-8000-000000000000.tmp")
+            .apply { writeText("the only copy") }
+        // b.txt exists: its stale temp and rename aside are hidden.
+        File(workspaceDir, "b.txt").writeText("done")
+        val staleTemp = File(workspaceDir, ".b.txt.6f1b1c1e-0000-4000-8000-000000000000.tmp")
+            .apply { writeText("half") }
+        val staleAside = File(workspaceDir, ".b.txt.6f1b1c1e-0000-4000-8000-000000000001.rename")
+            .apply { writeText("half") }
+        // No c.txt: the rename aside is the only copy and stays visible.
+        val orphanAside = File(workspaceDir, ".c.txt.6f1b1c1e-0000-4000-8000-000000000000.rename")
+            .apply { writeText("the only copy") }
+        // A live save's temp for notes.txt is hidden while notes.txt exists.
+        write("notes.txt", "hello")
+        val liveTemp = File(workspaceDir, ".notes.txt.6f1b1c1e-0000-4000-8000-000000000000.tmp")
+            .apply { writeText("in flight") }
+        val now = System.currentTimeMillis()
+        orphanTemp.setLastModified(now - 2 * 60 * 60 * 1000)
+        staleTemp.setLastModified(now - 2 * 60 * 60 * 1000)
+        staleAside.setLastModified(now - 2 * 60 * 60 * 1000)
+        orphanAside.setLastModified(now - 2 * 60 * 60 * 1000)
+
+        val names = list().map { it.jsonObject["name"]!!.jsonPrimitive.content }
+
+        assertTrue(names.contains("notes.txt"))
+        assertTrue("the only copy of a.txt stays visible", names.contains(orphanTemp.name))
+        assertFalse("a stale temp is hidden", names.contains(staleTemp.name))
+        assertFalse("a stale aside is hidden", names.contains(staleAside.name))
+        assertTrue("the only copy of c.txt stays visible", names.contains(orphanAside.name))
+        assertFalse("a live temp is hidden", names.contains(liveTemp.name))
+        // Listing is read-only: cleanup is the startup sweeper's job.
+        assertTrue(orphanTemp.exists())
+        assertTrue(staleTemp.exists())
+        assertTrue(staleAside.exists())
+        assertTrue(orphanAside.exists())
+        assertTrue(liveTemp.exists())
+    }
+
+    @Test
+    fun `an ordinary dotfile is still listed`() {
+        File(workspace.defaultWorkspace, ".env").writeText("A=1")
+
+        val names = list().map { it.jsonObject["name"]!!.jsonPrimitive.content }
+
+        assertTrue(names.contains(".env"))
+    }
 }

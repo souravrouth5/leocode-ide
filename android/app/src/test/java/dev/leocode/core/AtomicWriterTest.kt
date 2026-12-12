@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNoException
 import org.junit.Test
@@ -34,6 +35,46 @@ class AtomicWriterTest {
         AtomicWriter.write(File(dir, "notes.txt"), "ok".toByteArray())
         val leftovers = dir.listFiles()?.filter { it.name.endsWith(".tmp") } ?: emptyList()
         assertTrue("temp files left: ${leftovers.map { it.name }}", leftovers.isEmpty())
+    }
+
+    // ------------------------------------------------------- directory sync (S-15)
+
+    @Test
+    fun `syncs the parent directory after the rename`() {
+        val dir = createTempDir()
+        val target = File(dir, "notes.txt").apply { writeText("old") }
+        val synced = mutableListOf<File>()
+        var contentAtSync: String? = null
+
+        AtomicWriter.write(target, "new".toByteArray()) { parent ->
+            synced += parent
+            contentAtSync = target.readText()
+        }
+
+        assertEquals(listOf(dir.absoluteFile), synced)
+        assertEquals("new", contentAtSync)
+    }
+
+    @Test
+    fun `a failing directory sync does not lose the write`() {
+        val dir = createTempDir()
+        val target = File(dir, "notes.txt")
+
+        AtomicWriter.write(target, "kept".toByteArray()) { throw IOException("no dirsync here") }
+
+        assertArrayEquals("kept".toByteArray(), target.readBytes())
+    }
+
+    @Test
+    fun `recognises the temp names it produces`() {
+        val uuid = java.util.UUID.fromString("6f1b1c1e-0000-4000-8000-000000000000")
+        val temp = AtomicWriter.tempName("notes.txt", uuid)
+
+        assertTrue(AtomicWriter.isTempName(temp))
+        assertEquals("notes.txt", AtomicWriter.tempTargetName(temp))
+        assertFalse(AtomicWriter.isTempName("notes.txt"))
+        assertFalse(AtomicWriter.isTempName(".notes.txt.tmp"))
+        assertFalse(AtomicWriter.isTempName(".notes.txt.not-a-uuid.tmp"))
     }
 
     @Test

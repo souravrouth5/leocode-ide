@@ -370,6 +370,18 @@ Java_dev_leocode_core_NativePty_killGroup(JNIEnv *env, jobject thiz, jint pid, j
     return kill((pid_t) pid, signal_number);
 }
 
+/*
+ * Group-only kill for an orphan whose leader has already exited: never fall
+ * back to the bare pid, because that number may have been recycled (L-06).
+ */
+JNIEXPORT jint JNICALL
+Java_dev_leocode_core_NativePty_killGroupOnly(JNIEnv *env, jobject thiz, jint pid, jint signal_number) {
+    (void) env;
+    (void) thiz;
+    if (!pid_is_safe_to_signal((pid_t) pid)) return -1;
+    return kill((pid_t) -pid, signal_number);
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_leocode_core_NativePty_pageSize(JNIEnv *env, jobject thiz) {
     (void) env;

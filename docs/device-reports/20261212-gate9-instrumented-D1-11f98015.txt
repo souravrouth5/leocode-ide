@@ -1,0 +1,14 @@
+Gate 9 instrumented tests — D1 (Redmi Note 7S, Android 9 / API 28)
+Command: ANDROID_SERIAL=11f98015 ./gradlew :app:connectedDebugAndroidTest
+Device: Redmi Note 7S (lavender), serial 11f98015, Android 9 / API 28
+Suite: tests=9 failures=0 errors=0 skipped=0 time=6.576s
+
+PASS  dev.leocode.core.ProcessAndDiskInstrumentedTest.shell_runner_times_out_a_real_hanging_command  (0.227s)
+PASS  dev.leocode.core.ProcessAndDiskInstrumentedTest.atomic_write_syncs_the_parent_directory_on_device  (0.001s)
+PASS  dev.leocode.core.ProcessAndDiskInstrumentedTest.shell_runner_executes_a_real_command  (0.068s)
+PASS  dev.leocode.core.secrets.SecretStoreInstrumentedTest.corrupt_and_foreign_blobs_are_rejected  (0.131s)
+PASS  dev.leocode.core.secrets.SecretStoreInstrumentedTest.file_store_keeps_only_ciphertext_on_disk  (0.194s)
+PASS  dev.leocode.core.secrets.SecretStoreInstrumentedTest.keystore_cipher_round_trips_and_uses_a_random_iv  (0.253s)
+PASS  dev.leocode.ssh.SshCryptoInstrumentedTest.bouncy_castle_provider_has_sha256  (0.214s)
+PASS  dev.leocode.ssh.SshCryptoInstrumentedTest.ed25519_keys_encode_and_fingerprint_with_sha256  (0.941s)
+PASS  dev.leocode.ssh.SshCryptoInstrumentedTest.passphrase_blob_round_trips_and_rejects_the_wrong_passphrase  (1.919s)

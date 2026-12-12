@@ -77,6 +77,10 @@ class LeoApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Pidfiles written after this instant belong to sessions this run starts
+        // (reaping happens on a background thread, after the Activity may have
+        // restored a terminal); the reaper skips them instead of killing our own.
+        val processStartedAt = System.currentTimeMillis()
         // Must run before any MINA/SSHD class is touched: `BuiltinDigests`
         // caches whether SHA-256 exists at class-initialisation time, and on
         // Android 12+ the platform "BC" stub does not provide it. MINA also
@@ -96,18 +100,30 @@ class LeoApp : Application() {
                 // Task 26: an existing runtime gains `python`/`pip` aliases without
                 // a reinstall; a missing runtime simply skips this.
                 created.ensurePythonAliases()
-                val reaped = runCatching { created.reapOrphans() }.getOrDefault(0)
+                val reaped = runCatching {
+                    created.reapOrphans(skipPidFilesNewerThan = processStartedAt)
+                }.getOrDefault(0)
                 if (reaped > 0) Log.i("LeoCode", "reaped $reaped orphan process group(s)")
                 // A killed import/export/restore leaves staging and archive files
                 // behind; nothing else deletes them (PD-07). Only entries older
                 // than the TTL are touched, so a still-running operation from a
                 // previous Activity instance survives.
+                val sweeper = ScratchSweeper(log = { message ->
+                    Log.w("LeoCode", message)
+                })
                 val swept = runCatching {
-                    ScratchSweeper().sweep(
+                    sweeper.sweep(
                         ScratchSweeper.defaultRules(cacheDir, created.workspace.tmp)
                     )
                 }.getOrDefault(0)
                 if (swept > 0) Log.i("LeoCode", "swept $swept stale scratch entr(ies)")
+                // Interrupted saves leave `.name.<uuid>.tmp` files in the
+                // workspace. Safe here: no save is in flight at startup, and a
+                // temp is removed only when a later write replaced its target (S-16).
+                val sweptTemps = runCatching {
+                    sweeper.sweepAtomicTemps(listOf(created.workspace.workspacesRoot))
+                }.getOrDefault(0)
+                if (sweptTemps > 0) Log.i("LeoCode", "swept $sweptTemps stale save temp(s)")
             }
         } catch (error: Throwable) {
             startupError = error.message ?: error.javaClass.simpleName

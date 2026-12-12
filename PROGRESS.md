@@ -1,6 +1,6 @@
 # LeoCode — Progress Tracker
 
-**Last updated:** 2026-11-28
+**Last updated:** 2026-12-12
 **New to this repo?** Read [`docs/HANDOFF.md`](docs/HANDOFF.md) first — it orients you in one page.
 **Current phase:** Plan v9. Phase A fix-ups A-01…A-10 are done and the local exit gate was green
 (2026-11-11). Phase B: **Tasks 4–7 are done**; **Tasks 8–10 are code-complete and verified on
@@ -23,6 +23,57 @@ now pushed, but the repo token cannot read Actions results, so the owner must co
 **Plan:** [`docs/LeoCode_Implementation_Plan_v9.md`](docs/LeoCode_Implementation_Plan_v9.md) (v8 is history)
 
 Status key: `[ ]` not started · `[-]` in progress · `[x]` done · `[!]` blocked · `[~]` deferred
+
+### Remaining-work triage (2026-12-12)
+
+The §4.2 triage in [`docs/REMAINING-WORK-PLAN.md`](docs/REMAINING-WORK-PLAN.md) is decided and the
+0.1 picks are fixed in the working tree (2026-12-12, not yet committed):
+
+- **S-15 — fixed for 0.1.** `AtomicWriter` now fsyncs the parent directory after the atomic rename
+  (`FileChannel.open(dir, READ).force(true)`), best effort, and restores the interrupt flag on
+  `ClosedByInterruptException`. Covered by unit tests plus an instrumented test that exercises the
+  real directory fsync on Android. The KDocs now state the power-loss caveat honestly.
+- **S-16 — fixed for 0.1.** `fs.list` hides a `.tmp` or `.rename` leftover only while the file it belongs to exists (a
+  stranded leftover from a crashed first save is the only copy and stays visible); listing stays
+  read-only. `ScratchSweeper.sweepAtomicTemps(...)`
+  runs once on the startup reaper thread over `workspacesRoot` and deletes a stale `.tmp` only when
+  a later write replaced the target, so it never discards the newest attempted save. `.rename`
+  asides are never deleted.
+- **L-06 — fixed for 0.1.** `OrphanReaper` scans `/proc` for group members when the recorded leader
+  has exited, and `PidFileStore` now records the kernel boot id (4th field); the reaper drops any
+  record written before a reboot without signalling. New tests cover the group-only kill, escalation,
+  recycled leader, cross-boot drop and same-boot no-start-time case.
+
+**Deferred to 0.2 with written reasons:** S-17 (SAF binary check — the SAF read path has no
+client-visible `E_BINARY` surface yet; it needs a web fallback and device rows, and there is no data
+risk), S-18 (trash purge on the delete path — purge is best-effort, bounded and already rate-limited
+by the 30-day rule; moving it behind the heavy-SAF lock/scheduler is a behavioural change better
+bundled with the SAF-cancel work, PD-25), and, unchanged, S-19/S-20, B-15/B-16, L-08, L-15, L-24,
+W-25, W-30/W-31/W-33/W-38 (the reasons are already written in
+[`docs/reports/phase-b-c-fixes.md`](docs/reports/phase-b-c-fixes.md)).
+
+**Gate 9 is now present and green on hardware.** A new
+`android/app/src/androidTest/java/dev/leocode/**` suite covers the Keystore AES-GCM round-trip plus
+`FileSecretStore` ciphertext-only, the SSH provider identity/SHA-256, the Ed25519 fingerprint and the
+passphrase path, and real `/system/bin/sh` execution, a real timeout and a real directory fsync.
+Evidence: [`docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt`](docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt)
+(D1 Redmi Note 7S, Android 9 / API 28; 9 tests, 0 failures, 0 errors, 0 skipped). CI compiles the
+source set (`assembleDebugAndroidTest`) but has no device job, so running it stays a manual\pre-release gate.
+
+**Gates re-run on this tree (2026-12-12):** Android unit 547 tests, 0 failures, 1 skipped
+(`:app:testDebugUnitTest`); `lintDebug`, `assembleDebug`, the 16 KB alignment check
+(`scripts/check-elf-alignment.sh`, 2 ELF files) and bridge type drift (`generateBridgeTypes`, no
+diff) all pass; web 64 test files / 508 tests pass with `tsc --noEmit`, ESLint and the Vite build
+clean; release script tests 17/17. The two stylesheet-reading web suites (`a11yAudit`,
+`chromeLayout`) were repaired for the jsdom environment — they now use `?raw` CSS imports with Vitest
+`css: true` instead of Node `fs`/`path`, which jsdom stubs out. D1 smoke of the modified debug APK:
+**PASS** (cold start 3666 ms,
+[`docs/device-reports/20261212-175302-smoke-11f98015.txt`](docs/device-reports/20261212-175302-smoke-11f98015.txt)).
+The D1 cold-start budget finding is unchanged (debug / non-minified build), so gate 19 stays PARTIAL.
+
+`main` already contains the Phase G merge (`feabc30`); no green CI run is claimed for the release
+commit. The owner actions M-2 (offline key backup), M-3 (signed Python runtime release) and M-4 (PAT
+rotation) stay open, and Task 24 stays `[-]`.
 
 ### M-1 D1 parity fix pass (2026-11-28)
 
@@ -72,10 +123,19 @@ follow-up privacy, lifecycle and editor batches are fixed with tests and device 
 | 5/6 web editor+UX | `2467948` | W-05, W-10, W-12…W-19, W-24, W-26…W-29, W-32, W-34, W-35, W-36 |
 | 6 partial terminal | `56fc5bf` | L-16, L-17, L-18, L-19, L-21, L-22 |
 
-**Still open (narrow):** L-06 (reaper
-when the group leader is gone), L-08 (detach on `onStop`), L-15 (wake lock), L-24 (back timeout),
-S-15/S-16/S-17/S-18 (fsync, `.tmp` sweep, SAF binary, purge off-path), S-19/S-20, B-15/B-16,
-W-25 (large-file perf), W-30/W-31/W-33/W-38. W-06 conflict detection is fixed by Task 15
+**Still open (narrow):** L-08 (detach on `onStop`), L-15 (wake lock), L-24 (back timeout),
+S-17/S-18 (SAF binary, purge off-path), S-19/S-20, B-15/B-16, W-25 (large-file perf),
+W-30/W-31/W-33/W-38 — all **deferred to 0.2 (2026-12-12)** with the written reasons in
+[`docs/REMAINING-WORK-PLAN.md`](docs/REMAINING-WORK-PLAN.md) §4.2 and
+[`docs/reports/phase-b-c-fixes.md`](docs/reports/phase-b-c-fixes.md). **Fixed 2026-12-12:** S-15
+(parent-directory fsync after the atomic rename in `AtomicWriter`), S-16 (`fs.list` hides a
+`.tmp`/`.rename` leftover only while its file exists — a stranded leftover stays visible;
+`ScratchSweeper.sweepAtomicTemps` sweeps a stale temp only after a later write replaced its
+target), L-06 (`OrphanReaper` finds group
+members after the recorded leader has exited, refuses the bare-pid fallback, and `PidFileStore`
+records the boot id so pre-reboot records are dropped without a signal; root pidfiles still carry
+only `pid startTime` and stay a documented residual until a rooted device verifies a change).
+W-06 conflict detection is fixed by Task 15
 (`fs.stat` + `expectedHash`); W-25 is narrower now that large files open read-only with one chunk. Device checks still pending: S-12 case-only rename on
 shared storage, L-09 renderer kill while backgrounded, W-24 visual scroll, W-18 CRLF, W-12 run-hide.
 B-09 uses the report's cancel-on-finish alternative; terminals still reattach. `runtime.install` has
@@ -316,7 +376,7 @@ Raw report: [`docs/device-reports/20261111-141335-device.txt`](docs/device-repor
 | Rename and delete not exercised on device | 13 — verified on D1 2026-11-14 (rename follows the tab, delete lands in `.trash`) |
 | No external-change detection or autosave | 15 — fixed 2026-11-14 (drafts, `fs.stat`, `expectedHash`) |
 | **D2 has no `su`** (LineageOS user build): Phase E root tests blocked until root manager installed | 17 — resolved 2026-11-23 (Magisk 31.1); verified 2026-11-24 (rc10/rc11) |
-| No instrumented tests (web unit tests now exist) | each task (tests) |
+| No instrumented tests (web unit tests now exist) | Gate 9 — `android/app/src/androidTest` suite added 2026-12-12 (Keystore/secret store, SSH crypto, real shell execution/timeout/directory fsync), green on D1: [`docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt`](docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt) (9 tests, 0 failures). CI compiles the source set; running it needs hardware |
 | JGit / SSHD / Bouncy Castle declared but unused | 19 — now used; the dependency set is fixed in `993d4ad` |
 | `scripts/build-python.sh` custom CPython build | 24 — retired 2026-11-21 (official python.org artifact + NDK launcher) |
 | Python prototype defects P-01…P-10 (unsigned install, laptop-built launcher, unsafe extraction, non-atomic swap, staging shebangs, global `LD_LIBRARY_PATH`, no on-device run) — see Phase A report §4 | 24, 25, 26, 30 |
@@ -400,3 +460,4 @@ Completed under plan v8; kept for traceability.
 | 2026-11-23 | **Phase E complete (Tasks 17 & 18); D2 Magisk Root PASS.** Implemented full root support across Android host and Web: non-intrusive `su` binary discovery (`/product/bin/su`, `/system/bin/su`, etc.), non-blocking permission queries (`root.status`), explicit permission grant requests (`root.request`), root drop events (`root.lost`), Settings › Advanced Root mode toggle with accessible switch, top-level `RootWarningDialog` with security disclosures, `# ROOT` header badge, `# ROOT` terminal badge, PTY root shell execution, `proc.run` with `root: true` via POSIX single-quoted `su -c`, and process group termination via `su -c "kill -$sig -$pid || kill -$sig $pid"`. Gates: Android 465+ unit tests + `lintDebug` clean; web 56 test files / 463 tests, typecheck clean, eslint clean, vite build clean. Release APK built (`leocode-1009.apk`). Live verification on D2 (`e76846f`, LineageOS / Android 15, Magisk rooted): superuser access granted, `root.status` confirmed (`available=true, granted=true, enabled=true, su=/product/bin/su`), `# ROOT` badges visible, root PTY shell switched and executed (`d2-root-terminal-id.png`), RunSheet root toggle active (`d2-run-sheet-root.png`). |
 | 2026-11-23 | **Tasks 31, 32, 33 live device verification on D2.** Tested Python run experience, REPL, editor extensions, and project template on D2: "Create Python project" generated complete project template (`main.py`, `requirements.txt`, `.gitignore`, `README.md`) live into workspace (`d2-template-created.png`); "Compatibility" matrix sheet verified (`d2-compat-sheet.png`); fixed lazy terminal chunk import in `TerminalView.tsx` from obsolete `components/TerminalPane` to `features/terminal/TerminalPane`; wired "Python REPL" launch button in TerminalPane (`d2-repl-screen.png`); fixed `starting` flag reset in `runStore.runFile()` and active document run triggering; Run sheet verified with Run as root toggle and actionable Python runtime installation notice (`d2-run-sheet-root.png`). |
 | 2026-11-24 | **Phase E complete (Tasks 17–18) with device evidence on D2 & D1 (rc10/rc11).** Addressed code findings B1–B6: safe stream timeouts/cancellation (R-01), zero-prompt cached `root.status` (R-02), `root.lost` events + banners (R-03), real root pid tracking + session kill via `/proc/[0-9]*/stat` (R-04/B6), explicit `root.disable` (R-05), lazy `RootOrphanReaper` (R-06), phantom process option (R-09), and badge semantics (R-10). The initial device pass in E-18 exposed that foreground jobs survived shell exit as root; B6 implemented root session kill (scanning `/proc/[0-9]*/stat` for matching session ID and signaling each process), cleanly reaping foreground and background jobs. Device rows E-00…E-19 verified on D2 (`e76846f`, Magisk 31.1) and D1 (`11f98015`, unrooted). Android gate: 520 tests (0 failures, 1 skipped; `RootHandlerTest` Log mocking fixed in B2); Web gate: 498 tests in 62 files. Evidence: `docs/device-reports/20261124-phaseE-*.txt`, `docs/agent-briefs/reports/B6.md`, `docs/agent-briefs/reports/B6-followup.md`. |
+| 2026-12-12 | **§4.2 triage decided; S-15/S-16/L-06 fixed; gate 9 green on D1.** Working tree (uncommitted): `AtomicWriter` fsyncs the parent directory after the atomic rename, best effort, and restores the interrupt flag on `ClosedByInterruptException` (S-15); `fs.list` hides a `.tmp`/`.rename` leftover only while its file exists (a stranded one stays visible) and stays read-only, and `ScratchSweeper.sweepAtomicTemps` deletes a stale `.tmp` only after a later write replaced its target, never a `.rename` aside (S-16); `OrphanReaper` scans `/proc` for group members after the recorded leader exits and `PidFileStore` records the boot id (4th field) so pre-reboot records are dropped without a signal (L-06). S-17, S-18, S-19/S-20, B-15/B-16, L-08, L-15, L-24, W-25, W-30/W-31/W-33/W-38 are deferred to 0.2 with written reasons. New `android/app/src/androidTest/java/dev/leocode/**` suite (Keystore AES-GCM round-trip + `FileSecretStore` ciphertext-only, SSH provider SHA-256/Ed25519/passphrase, real `/system/bin/sh` execution, real timeout, real directory fsync) is green on D1: 9 tests, 0 failures ([`docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt`](docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt)); CI compiles the source set but does not run it (that needs hardware). Gates on this tree: Android 547 tests (0 failures, 1 skipped), `lintDebug`/`assembleDebug`/16 KB alignment (2 ELF files)/bridge drift clean; web 64 files / 508 tests + typecheck/lint/build clean; release script tests 17/17. D1 smoke of the modified debug APK PASS (cold start 3666 ms, [`docs/device-reports/20261212-175302-smoke-11f98015.txt`](docs/device-reports/20261212-175302-smoke-11f98015.txt)). `main` already holds the Phase G merge (`feabc30`), so M-5 has no CI claim for the release commit; M-2/M-3/M-4 stay open and Task 24 stays `[-]`. |

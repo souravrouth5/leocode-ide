@@ -59,6 +59,9 @@ android {
         targetSdk = controlTargetSdk ?: 28
         versionCode = versionCodeOverride ?: 2
         versionName = versionNameOverride ?: "0.1.0"
+        // Gate 9: device-only surfaces (Keystore, provider digests, process
+        // timeouts) are covered by androidTest and run on real hardware.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Task 28: the signed release manifest URL; override for a mirror/demo.
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateManifestUrl\"")
 
@@ -180,6 +183,9 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.27.1")
 
     testImplementation("junit:junit:4.13.2")
+
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }
 
 /**

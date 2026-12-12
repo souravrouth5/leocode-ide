@@ -1,6 +1,6 @@
 # LeoCode — Remaining Work Plan (Phase E close-out → v0.1.0)
 
-**Written:** 2026-11-24 · **Scope:** everything between today's tree and a stable `v0.1.0` tag.
+**Written:** 2026-11-24 · **Updated:** 2026-12-12 · **Scope:** everything between today's tree and a stable `v0.1.0` tag.
 **Inputs read:** `PROGRESS.md`, `docs/HANDOFF.md`, `docs/RELEASE-READINESS.md`,
 `docs/LeoCode_Implementation_Plan_v9.md` (§8, Tasks 17–18), `docs/test-matrix.md` (Root mode),
 `docs/bridge-contract.md`, and the root code paths (`RootManager.kt`, `RootHandler.kt`,
@@ -154,18 +154,34 @@ The docs currently disagree with each other. Fix them together so the next sessi
 | M-2 | **Offline backup of release keys** | owner | `~/.config/leocode/release.jks`, `release.properties`, `release-signing.pem`. The keystore is permanent: the updater compares signer sets. |
 | M-3 | **Task 24 signed Python runtime release** | owner | Create the protected `python-runtime` environment + `RUNTIME_SIGNING_KEY`, dispatch CI, confirm the release page lists tarball/manifest/sig/wheel/`SHA256SUMS`. Task 24 stays `[-]` until then. |
 | M-4 | **Rotate the GitHub PAT** stored in plaintext in `.git/config` | owner | Move it to a credential helper; the repo is public now. |
-| M-5 | **Merge and run CI** | dev | `feat/phase-g` (+ Phase E work) → `v9-impl` → `main` through a PR so the `pull_request` trigger runs; CI doesn't run on branch pushes. |
+| M-5 | **Merge and run CI** | dev | `feat/phase-g` (+ Phase E work) → `v9-impl` → `main` through a PR so the `pull_request` trigger runs; CI doesn't run on branch pushes. **Update 2026-12-12:** the Phase G merge is already in `main` (`feabc30`, PR #3); no green CI run is claimed for the release commit, so what remains of M-5 is the CI evidence, not the merge. |
 | M-6 | **Cut stable `v0.1.0`** | owner + dev | Tag on `main`, confirm `releases/latest/download/release.json` is populated (empty until now), update both phones rc5 → 0.1.0 in-app, re-run `smoke.sh`, update the Task 29 go/no-go with the Phase E result. |
 
 ### 4.2 Triage: fix now or defer to 0.2 with a written reason
 
 Nothing here blocks 0.1 by itself, but each item needs a decision recorded in `PROGRESS.md`:
 
-- **Narrow Phase B/C review items still open:** L-06 (reaper when group leader is gone), L-08
-  (detach on `onStop`), L-15 (wake lock), L-24 (back timeout), S-15…S-18 (fsync, `.tmp` sweep, SAF
-  binary, purge off-path), S-19/S-20, B-15/B-16, W-25 (large-file perf), W-30/W-31/W-33/W-38.
-  *Recommendation:* fix S-15/S-16 (data durability) and L-06 (it interacts with R-06) for 0.1;
-  defer the rest.
+- **Narrow Phase B/C review items — decided 2026-12-12.** **`[x]` S-15, S-16, L-06 fixed for 0.1**
+  in the working tree (2026-12-12, not yet committed): S-15 — `AtomicWriter` fsyncs the parent
+  directory after the atomic rename (`FileChannel.open(dir, READ).force(true)`), best effort, and
+  restores the interrupt flag on `ClosedByInterruptException`; unit tests plus an instrumented test
+  exercise the real directory fsync on Android, and the KDocs state the power-loss caveat honestly.
+  S-16 — `fs.list` hides a `.tmp`/`.rename` leftover only while its file exists — a stranded leftover
+  from a crashed first save stays visible (listing stays read-only); `ScratchSweeper.sweepAtomicTemps(...)` runs once on the startup reaper
+  thread over `workspacesRoot` and deletes a stale `.tmp` only after a later write replaced its
+  target, never a `.rename` aside (an aside is the only copy of a file whose rename crashed). L-06 — `OrphanReaper` scans `/proc` for
+  group members when the recorded leader has exited, `PidFileStore` records the kernel boot id (4th
+  field) and the reaper drops any record written before a reboot without signalling; new tests cover
+  the group-only kill, escalation, recycled leader, cross-boot drop, live-but-unreadable leader and
+  ancient-pidfile cases; root pidfiles still carry only `pid startTime` and stay a documented
+  residual until a rooted device verifies a boot-id change.
+  **`[~]` deferred to 0.2:** S-17 (SAF binary check — the SAF read path has no client-visible
+  `E_BINARY` surface yet; it needs a web fallback and device rows, and there is no data risk), S-18
+  (trash purge on the delete path — purge is best-effort, bounded and already rate-limited by the
+  30-day rule; moving it behind the heavy-SAF lock/scheduler is a behavioural change better bundled
+  with the SAF-cancel work, PD-25), and, unchanged, S-19/S-20, B-15/B-16, L-08, L-15, L-24, W-25
+  (large-file perf), W-30/W-31/W-33/W-38 — same reasons already written in
+  [`docs/reports/phase-b-c-fixes.md`](reports/phase-b-c-fixes.md).
 - **Pending device checks:** S-12 case-only rename on shared storage, L-09 renderer kill while
   backgrounded, W-24 visual scroll, W-18 CRLF, W-12 run-hide; Phase D checks still listed as unit-only
   (draft recovery on device, 20 000-file import cap rollback, PD-19).
@@ -175,10 +191,15 @@ Nothing here blocks 0.1 by itself, but each item needs a decision recorded in `P
   (2026-11-28):* not reproduced on rc13; the logcat capture has no `Uncaught` line, only the
   informational CSP message. Keep the item open until the release build is run with the WebView
   console attached.
-- **Gate 9, instrumented tests (`androidTest` absent):** every device-only defect (Phase F ×5,
-  Task 28 API 28 signer, Task 26 cwd) slipped past the JVM tests. *Recommendation:* a minimal
-  `androidTest` set for 0.1 (SecretStore Keystore round-trip, MINA SHA-256 provider, `RootManager`
-  timeout behaviour) or an explicit `[~]` with that reasoning.
+- **Gate 9, instrumented tests — `[x]` done 2026-12-12; PASS on D1.** The new
+  `android/app/src/androidTest/java/dev/leocode/**` suite covers the Keystore AES-GCM round-trip plus
+  `FileSecretStore` ciphertext-only, the SSH provider identity/SHA-256, the Ed25519 fingerprint and
+  the passphrase path, and real `/system/bin/sh` execution, a real timeout and a real directory
+  fsync. Evidence:
+  [`docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt`](device-reports/20261212-gate9-instrumented-D1-11f98015.txt)
+  — D1 Redmi Note 7S, Android 9 / API 28, 9 tests, 0 failures, 0 errors, 0 skipped. **Standing
+  limitation:** there is no CI device job, because running it needs hardware (CI compiles the source
+  set with `assembleDebugAndroidTest`), so it stays a manual gate that runs before a release.
 - **Repeatability:** Phase E results will be single runs. Run the E-rows twice on D2 (the cheapest
   soak, RELEASE-READINESS §3.3).
 
@@ -196,9 +217,9 @@ GPL view, root file browsing (D-011 reopen trigger), Android 10–14 hardware (D
 3. [x] **§2 device pass** on D2 (rooted) and D1 (unrooted), with raw logs committed. Run it twice on D2 — *done (rc10/rc11)*.
 4. [x] **§3 doc reconciliation** → Phase E `[x]`, gate 22 PASS — *done in B7*.
 5. [x] **M-1 D1 parity** for Tasks 31–33 — *done 2026-11-28 on rc13; the D1 startup error was not reproduced and stays open for the release build*.
-6. **§4.2 triage** decisions written into `PROGRESS.md`; fix the 0.1 picks.
-7. **Owner actions M-2, M-3, M-4** (can run in parallel with 1–6).
-8. **M-5 merge + CI green**, then **M-6 `v0.1.0`** and the in-app update on both phones.
+6. [x] **§4.2 triage** decisions written into `PROGRESS.md`; fix the 0.1 picks — *done 2026-12-12: S-15/S-16/L-06 fixed in the working tree (not yet committed), the rest deferred to 0.2 with written reasons, and the gates re-run on that tree (Android 547 tests / 0 failures / 1 skipped, web 64 files / 508 tests, gate 9 green on D1: 9 tests, 0 failures)*.
+7. [ ] **Owner actions M-2, M-3, M-4** (can run in parallel with the rest) — *still open; none of them is closeable from the dev side, and Task 24 stays `[-]` until M-3 lands.*
+8. [-] **M-5 merge + CI green**, then **M-6 `v0.1.0`** and the in-app update on both phones — *the merge half of M-5 is already in `main` (`feabc30`, the Phase G merge); no green CI run is claimed for the release commit. Remaining: the CI evidence on that commit, then **M-6** (tag `v0.1.0`, stable-channel manifest, rc5 → 0.1.0 in-app on both phones, `smoke.sh`).*
 
 ## 6. Definition of done for v0.1.0
 
@@ -210,3 +231,9 @@ GPL view, root file browsing (D-011 reopen trigger), Android 10–14 hardware (D
 - CI green on `main` for the tagged commit; signed `v0.1.0` on the stable channel; both phones
   updated to it in-app.
 - README, HANDOFF, PROGRESS, test-matrix and RELEASE-READINESS agree with each other.
+
+**Status 2026-12-12:** gate 9 now **PASS on D1** — the minimal `androidTest` suite above ran 9
+tests with 0 failures on hardware, and has no CI device job by design (CI only compiles it). The remaining blockers are the owner
+actions **M-2 / M-3 / M-4** plus **M-6** (tag `v0.1.0`, stable-channel manifest, rc5 → 0.1.0 in-app
+on both phones). The Phase G merge is already in `main` (`feabc30`), so no separate M-5 merge is
+pending; gate 12 (Android 10–14, no hardware) remains accepted per D-014.

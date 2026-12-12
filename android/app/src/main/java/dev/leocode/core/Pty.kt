@@ -47,6 +47,9 @@ object NativePty {
     external fun setWindowSize(fd: Int, rows: Int, cols: Int): Int
     external fun waitFor(pid: Int): Int
     external fun killGroup(pid: Int, signal: Int): Int
+
+    /** Group-only signal: never falls back to a bare pid that may be recycled. */
+    external fun killGroupOnly(pid: Int, signal: Int): Int
     external fun pageSize(): Int
 
     /** Harness T8: child has exactly the supplied environment (execve envp). */

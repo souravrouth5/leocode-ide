@@ -31,3 +31,6 @@ runtime-manifests/private-key*
 # Python bytecode from packaging scripts
 __pycache__/
 *.pyc
+
+# agent/session artifacts
+.commandcode/

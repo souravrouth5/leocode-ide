@@ -299,6 +299,7 @@ class RootManagerTest {
     @Test
     fun `ProcessShellRunner timeout destroys process forcibly and returns timeout result`() {
         var destroyed = false
+        val finished = java.util.concurrent.CountDownLatch(1)
         val blockingIn = object : java.io.InputStream() {
             @Volatile var closed = false
             override fun read(): Int {
@@ -315,7 +316,13 @@ class RootManagerTest {
             override fun getOutputStream(): java.io.OutputStream = java.io.ByteArrayOutputStream()
             override fun getInputStream(): java.io.InputStream = blockingIn
             override fun getErrorStream(): java.io.InputStream = java.io.ByteArrayInputStream(ByteArray(0))
-            override fun waitFor(): Int = 0
+            // Regression guard: the untimed wait blocks for up to 5 s, so a runner
+            // that forgets `waitFor(timeout)` blows the elapsed bound instead of
+            // silently passing this test (R-01).
+            override fun waitFor(): Int {
+                finished.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                return -1
+            }
             override fun waitFor(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean {
                 Thread.sleep(unit.toMillis(timeout))
                 return false
@@ -325,6 +332,7 @@ class RootManagerTest {
             override fun destroyForcibly(): Process {
                 destroyed = true
                 blockingIn.close()
+                finished.countDown()
                 return this
             }
         }
