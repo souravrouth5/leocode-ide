@@ -18,7 +18,7 @@ auditable instead of a feeling. Update this file when a gate changes state.
 2. **Task 24 signed Python runtime release** on GitHub Releases (`python-runtime` environment + `RUNTIME_SIGNING_KEY`, owner action, M-3).
 3. **Offline backup of release keys** (`release.jks`, `release-signing.pem`, owner action, M-2).
 4. **GitHub PAT rotation** in `.git/config` to credential helper (owner action, M-4).
-5. **CI evidence on the release commit** (M-5): the Phase G merge is already on `main` (`feabc30`), but no green CI run is claimed for the release commit.
+5. **CI evidence on the release commit** (M-5): the Phase G merge is already on `main` (`feabc30`). CI is green on `d60e85f` (`feat/dec-12`) via a manual `workflow_dispatch` — run [48976052319](https://github.com/souravrouth5/leocode-ide/actions/runs/48976052319), all jobs green, the signed release job skipped by design — but no PR exists for that branch, because `gh` is not installed and the fine-grained PAT lacks `Pull requests: write` (GitHub API 403 `Resource not accessible by personal API token`). Merging to `main` and a green run on the merged/release commit remain.
 6. **Accepted standing gap:** Gate 12 (Android 10–14 no hardware, accepted per D-014). Gate 9 (instrumented on-device tests) now **passes on D1** — 9 tests, 0 failures on 2026-12-12 — and is no longer an accepted gap, only a manual gate: CI compiles the source set, but running it needs hardware.
 
 The Phase F API 28 gap closed on 2026-11-21: D1 passes T10–T14 and the extra Git/SSH rows, settling D-016.
@@ -34,7 +34,7 @@ The Phase F API 28 gap closed on 2026-11-21: D1 passes T10–T14 and the extra G
 | 5 | Web typecheck / lint / build | **PASS** | `tsc --noEmit`, ESLint, Vite build |
 | 6 | Bridge type drift | **PASS** | `generateBridgeTypes` + coverage test; CI drift step passed in run 44884113986 |
 | 7 | 16 KB page alignment | **PASS** (static) | `scripts/check-elf-alignment.sh`, passed locally and in CI run 44884113986 |
-| 8 | CI runs green on GitHub | **PASS** (two runs) | Runs [44884113986](https://github.com/souravrouth5/leocode-ide/actions/runs/44884113986) (dispatch, `7e62c71`) and [44888183932](https://github.com/souravrouth5/leocode-ide/actions/runs/44888183932) (PR, `53274ea`): `web` + `android` green, artifacts uploaded |
+| 8 | CI runs green on GitHub | **PASS** (three runs; none on `main` / the release commit) | Runs [44884113986](https://github.com/souravrouth5/leocode-ide/actions/runs/44884113986) (dispatch, `7e62c71`) and [44888183932](https://github.com/souravrouth5/leocode-ide/actions/runs/44888183932) (PR, `53274ea`): `web` + `android` green, artifacts uploaded. Third run [48976052319](https://github.com/souravrouth5/leocode-ide/actions/runs/48976052319) (manual `workflow_dispatch`, `feat/dec-12`, `d60e85f`): Web (lint + tests + build), Python runtime artifact, signed Python runtime release and Android (tests + lint + assemble + 16 KB) all green; the signed release job was **skipped by design** (it only runs on schedule/`main`/`v*` refs). A green run on the merged release/`main` commit is still pending (M-5) |
 | 9 | Instrumented (on-device) tests | **PASS (D1, 2026-12-12)** | `android/app/src/androidTest/java/dev/leocode/**`: Keystore AES-GCM round-trip + `FileSecretStore` ciphertext-only, SSH provider identity/SHA-256 + Ed25519 fingerprint + passphrase, real `/system/bin/sh` execution, real timeout, real directory fsync. 9 tests, 0 failures, 0 errors, 0 skipped on D1 (Android 9 / API 28). Evidence: `docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt`. CI compiles the source set (`assembleDebugAndroidTest`); running it needs hardware, so it is a manual pre-release gate |
 | 10 | Device matrix: D2 (Android 15) | **PARTIAL** | Phases B–F verified; Tasks 25–26 and 31–33 verified; Task 27, Task 28, Task 29 soak, and Phase E root mode (E-00…E-19, rc10/rc11) verified. Kept PARTIAL pending M-1 D1 parity |
 | 11 | Device matrix: D1 (Android 9 / API 28) | **PARTIAL** | Phases B–F verified (D-016 settled); Tasks 25–26, 27, 28, and Task 29 soak verified; Phase E unrooted rows (E-02, E-10) verified. Kept PARTIAL pending Tasks 31–33 parity on release build (M-1) |
@@ -103,18 +103,19 @@ This is the most under-appreciated gap, and this session is the evidence for it:
   providers, root mode or thread-affinity end to end, and it only ran on D1 (the oldest device). CI
   now compiles the source set, but there is **no device job**, because running it needs a real
   device on `adb`, so it stays a manual gate that someone has to remember to run.
-- CI is green **twice** (runs 44884113986 and 44888183932). The workflow does not trigger on
-  `v9-impl` pushes, so coverage depends on opening a PR or dispatching it manually. Two runs are
-  still a smoke test, not a regression net.
+- CI is green **three times** (runs 44884113986 and 44888183932, plus 48976052319 — a manual
+  `workflow_dispatch` on `feat/dec-12` at `d60e85f`). The workflow does not trigger on branch
+  pushes, so coverage depends on opening a PR or dispatching it manually. Three runs are still a
+  smoke test, not a regression net, and none of them is on the merged release commit.
 
 ## 3. Ordering that actually reduces risk
 
 The instinct is to finish features. The evidence from this session says the higher-value move is to
 increase the chance of *finding* problems before they ship.
 
-1. **Keep CI running on every change** (gate 8). Two green runs are done; either add the Phase G
-   branch to the `push` branches or keep every change flowing through a PR so the `pull_request`
-   trigger covers it.
+1. **Keep CI running on every change** (gate 8). Three green runs are done (the newest by manual
+   dispatch, because no PR exists for `feat/dec-12`); either add the working branch to the `push`
+   branches or keep every change flowing through a PR so the `pull_request` trigger covers it.
 2. **Run the existing suite on D1** (gate 11). **Done for Phases B–F on 2026-11-21** — T10–T14 plus
    the extra Git/SSH rows pass, so D-016 is settled. The remaining D1 work is the Phase G runtime
    suite, which has not been built yet.

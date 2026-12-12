@@ -154,15 +154,15 @@ The docs currently disagree with each other. Fix them together so the next sessi
 | M-2 | **Offline backup of release keys** | owner | `~/.config/leocode/release.jks`, `release.properties`, `release-signing.pem`. The keystore is permanent: the updater compares signer sets. |
 | M-3 | **Task 24 signed Python runtime release** | owner | Create the protected `python-runtime` environment + `RUNTIME_SIGNING_KEY`, dispatch CI, confirm the release page lists tarball/manifest/sig/wheel/`SHA256SUMS`. Task 24 stays `[-]` until then. |
 | M-4 | **Rotate the GitHub PAT** stored in plaintext in `.git/config` | owner | Move it to a credential helper; the repo is public now. |
-| M-5 | **Merge and run CI** | dev | `feat/phase-g` (+ Phase E work) → `v9-impl` → `main` through a PR so the `pull_request` trigger runs; CI doesn't run on branch pushes. **Update 2026-12-12:** the Phase G merge is already in `main` (`feabc30`, PR #3); no green CI run is claimed for the release commit, so what remains of M-5 is the CI evidence, not the merge. |
+| M-5 | **Merge and run CI** | dev | `feat/phase-g` (+ Phase E work) → `v9-impl` → `main` through a PR so the `pull_request` trigger runs; CI doesn't run on branch pushes. **Update 2026-12-12:** the Phase G merge is already in `main` (`feabc30`, PR #3); no green CI run is claimed for the release commit, so what remains of M-5 is the CI evidence, not the merge. **Current blocker (2026-12-12): PR creation is blocked, so no pull request exists for `feat/dec-12` (pushed as `d60e85f`) — but CI has been dispatched by hand on that branch and is green.** `gh` is not installed, and the fine-grained PAT in the `origin` remote lacks `Pull requests: write` — the GitHub API returned 403 `Resource not accessible by personal API token`. Manual `workflow_dispatch` of the `CI` workflow (id 411104051) on `feat/dec-12` at `d60e85f` completed successfully: run [48976052319](https://github.com/souravrouth5/leocode-ide/actions/runs/48976052319) — Web (lint + tests + build), Python runtime artifact, signed Python runtime release and Android (tests + lint + assemble + 16 KB) green; the signed release job was skipped by design (only schedule/`main`/`v*` refs). A PR/merge and a green run on the release commit remain. Unblock either by granting **Pull requests: write** (or using a classic PAT with `repo`) and creating the PR, or by opening <https://github.com/souravrouth5/leocode-ide/compare/main...feat/dec-12?expand=1> in a browser. |
 | M-6 | **Cut stable `v0.1.0`** | owner + dev | Tag on `main`, confirm `releases/latest/download/release.json` is populated (empty until now), update both phones rc5 → 0.1.0 in-app, re-run `smoke.sh`, update the Task 29 go/no-go with the Phase E result. |
 
 ### 4.2 Triage: fix now or defer to 0.2 with a written reason
 
 Nothing here blocks 0.1 by itself, but each item needs a decision recorded in `PROGRESS.md`:
 
-- **Narrow Phase B/C review items — decided 2026-12-12.** **`[x]` S-15, S-16, L-06 fixed for 0.1**
-  in the working tree (2026-12-12, not yet committed): S-15 — `AtomicWriter` fsyncs the parent
+- **Narrow Phase B/C review items — decided 2026-12-12.** **`[x]` S-15, S-16, L-06 fixed for 0.1 —
+  committed as `d60e85f` on `feat/dec-12` (pushed).** S-15 — `AtomicWriter` fsyncs the parent
   directory after the atomic rename (`FileChannel.open(dir, READ).force(true)`), best effort, and
   restores the interrupt flag on `ClosedByInterruptException`; unit tests plus an instrumented test
   exercise the real directory fsync on Android, and the KDocs state the power-loss caveat honestly.
@@ -191,7 +191,8 @@ Nothing here blocks 0.1 by itself, but each item needs a decision recorded in `P
   (2026-11-28):* not reproduced on rc13; the logcat capture has no `Uncaught` line, only the
   informational CSP message. Keep the item open until the release build is run with the WebView
   console attached.
-- **Gate 9, instrumented tests — `[x]` done 2026-12-12; PASS on D1.** The new
+- **Gate 9, instrumented tests — `[x]` done 2026-12-12; PASS on D1.** Committed as part of `d60e85f`
+  on `feat/dec-12` (pushed). The new
   `android/app/src/androidTest/java/dev/leocode/**` suite covers the Keystore AES-GCM round-trip plus
   `FileSecretStore` ciphertext-only, the SSH provider identity/SHA-256, the Ed25519 fingerprint and
   the passphrase path, and real `/system/bin/sh` execution, a real timeout and a real directory
@@ -217,9 +218,9 @@ GPL view, root file browsing (D-011 reopen trigger), Android 10–14 hardware (D
 3. [x] **§2 device pass** on D2 (rooted) and D1 (unrooted), with raw logs committed. Run it twice on D2 — *done (rc10/rc11)*.
 4. [x] **§3 doc reconciliation** → Phase E `[x]`, gate 22 PASS — *done in B7*.
 5. [x] **M-1 D1 parity** for Tasks 31–33 — *done 2026-11-28 on rc13; the D1 startup error was not reproduced and stays open for the release build*.
-6. [x] **§4.2 triage** decisions written into `PROGRESS.md`; fix the 0.1 picks — *done 2026-12-12: S-15/S-16/L-06 fixed in the working tree (not yet committed), the rest deferred to 0.2 with written reasons, and the gates re-run on that tree (Android 547 tests / 0 failures / 1 skipped, web 64 files / 508 tests, gate 9 green on D1: 9 tests, 0 failures)*.
+6. [x] **§4.2 triage** decisions written into `PROGRESS.md`; fix the 0.1 picks — *done 2026-12-12: S-15/S-16/L-06 committed as `d60e85f` on `feat/dec-12` (pushed), the rest deferred to 0.2 with written reasons, and the gates re-run on that tree (Android 547 tests / 0 failures / 1 skipped, web 64 files / 508 tests, gate 9 green on D1: 9 tests, 0 failures)*.
 7. [ ] **Owner actions M-2, M-3, M-4** (can run in parallel with the rest) — *still open; none of them is closeable from the dev side, and Task 24 stays `[-]` until M-3 lands.*
-8. [-] **M-5 merge + CI green**, then **M-6 `v0.1.0`** and the in-app update on both phones — *the merge half of M-5 is already in `main` (`feabc30`, the Phase G merge); no green CI run is claimed for the release commit. Remaining: the CI evidence on that commit, then **M-6** (tag `v0.1.0`, stable-channel manifest, rc5 → 0.1.0 in-app on both phones, `smoke.sh`).*
+8. [-] **M-5 merge + CI green**, then **M-6 `v0.1.0`** and the in-app update on both phones — *the merge half of M-5 is already in `main` (`feabc30`, the Phase G merge); no green CI run is claimed for the release commit. PR creation for `feat/dec-12` (`d60e85f`) is blocked — no `gh`, and the PAT lacks `Pull requests: write` (403 `Resource not accessible by personal access token`) — so no PR exists for it, but CI was dispatched by hand on that branch instead and is green (run [48976052319](https://github.com/souravrouth5/leocode-ide/actions/runs/48976052319), all jobs green, signed release skipped by design); see the M-5 row for the two unblock options. Remaining: the PR/merge and the CI evidence on the merged/release commit, then **M-6** (tag `v0.1.0`, stable-channel manifest, rc5 → 0.1.0 in-app on both phones, `smoke.sh`).*
 
 ## 6. Definition of done for v0.1.0
 
