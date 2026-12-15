@@ -577,6 +577,19 @@ jobs:
             "platform-tools" \
             "build-tools;35.0.0" \
             "ndk;${NDK_VERSION}"
+          # sdkmanager's install root differs per runner image; locate the pinned
+          # NDK explicitly so the byte-exact launcher check uses it (the script
+          # otherwise falls back to the newest preinstalled NDK).
+          NDK_DIR="$(find "$ANDROID_HOME" "$HOME/Android/Sdk" /opt/android-sdk \
+            -maxdepth 4 -type d -name "${NDK_VERSION}" 2>/dev/null | head -1)"
+          if [ -z "$NDK_DIR" ]; then
+            echo "NDK ${NDK_VERSION} not found after install; contents:" >&2
+            ls "$ANDROID_HOME/ndk" 2>/dev/null || true
+            ls "$HOME/Android/Sdk/ndk" 2>/dev/null || true
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "pinned NDK: $NDK_DIR"
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
