@@ -1674,9 +1674,33 @@ export class MockBridge implements Bridge {
       return 0
     }
 
-    if (this.mockLanguages.some((l) => l.id === cmd) && args[0]) {
-      emit(`running ${join(cwd, args[0])} in mock ${cmd}…\n`)
-      emit(`Hello from mock ${cmd}!\n`)
+    // Language-plan argv uses the absolute runtime executables, so match on the
+    // basename too (`.../runtimes/node/bin/node` runs the mock "node" provider).
+    const cmdName = cmd.split("/").pop() ?? cmd
+    if (cmdName === "node" && (args[0] === "--version" || args[0] === "-v")) {
+      emit("v26.15.0\n")
+      return 0
+    }
+    if (cmdName === "npm" && (args[0] === "--version" || args[0] === "-v")) {
+      emit("11.0.0\n")
+      return 0
+    }
+    if (cmdName === "php" && (args[0] === "--version" || args[0] === "-v")) {
+      emit("PHP 8.5.13 (cli) (mock)\n")
+      return 0
+    }
+    if (cmdName === "java" && (args[0] === "--version" || args[0] === "-v" || args[0] === "version")) {
+      emit("openjdk 21.0.13.1 (mock)\n")
+      return 0
+    }
+
+    if (
+      this.mockLanguages.some((l) => l.id === cmd || l.id === cmdName) &&
+      args[0] &&
+      args[0] !== "--version"
+    ) {
+      emit(`running ${join(cwd, args[0])} in mock ${cmdName}…\n`)
+      emit(`Hello from mock ${cmdName}!\n`)
       return 0
     }
 
@@ -1720,23 +1744,26 @@ export class MockBridge implements Bridge {
   }
 
   async catalogRuntimes(): Promise<RuntimeCatalogEntry[]> {
-    const installed = this.runtimeInstalled.get("python") ?? false
-    return [
-      {
-        id: "python",
-        version: "3.14.10",
-        versionCode: 31410,
+    const catalog: Array<{ id: string; version: string; versionCode: number }> = [
+      { id: "python", version: "3.14.10", versionCode: 31410 },
+      { id: "node", version: "26.15.0", versionCode: 261500 },
+      { id: "php", version: "8.5.13", versionCode: 80513 },
+      { id: "java", version: "21.0.13.1", versionCode: 2100131 }
+    ]
+    return catalog.map(({ id, version, versionCode }) => {
+      const installed = this.runtimeInstalled.get(id) ?? false
+      return {
+        id,
+        version,
+        versionCode,
         installed,
         healthy: installed,
-        installedVersionCode: installed ? 31410 : null
+        installedVersionCode: installed ? versionCode : null
       }
-    ]
+    })
   }
 
   async uninstallRuntime(id: string): Promise<void> {
-    if (id !== "python") {
-      throw new BridgeError("E_NOT_FOUND", `${id} is not installed`)
-    }
     if (!(this.runtimeInstalled.get(id) ?? false)) {
       throw new BridgeError("E_NOT_FOUND", `${id} is not installed`)
     }
@@ -1828,6 +1855,36 @@ export class MockBridge implements Bridge {
       trustTriggers: ["script", "venv", "pip"],
       templateFiles: ["main.py", "requirements.txt", ".gitignore", "README.md"],
       requiresRuntime: true
+    },
+    {
+      id: "node",
+      displayName: "Node.js",
+      extensions: ["js", "mjs", "cjs"],
+      runtimeId: "node",
+      supportsRepl: true,
+      trustTriggers: ["script"],
+      templateFiles: ["main.js", "package.json", "README.md", ".gitignore"],
+      requiresRuntime: true
+    },
+    {
+      id: "php",
+      displayName: "PHP",
+      extensions: ["php"],
+      runtimeId: "php",
+      supportsRepl: true,
+      trustTriggers: ["script"],
+      templateFiles: ["index.php", "README.md", ".gitignore"],
+      requiresRuntime: true
+    },
+    {
+      id: "java",
+      displayName: "Java",
+      extensions: ["java"],
+      runtimeId: "java",
+      supportsRepl: true,
+      trustTriggers: ["script"],
+      templateFiles: ["Main.java", "README.md", ".gitignore"],
+      requiresRuntime: true
     }
   ]
 
@@ -1859,6 +1916,52 @@ export class MockBridge implements Bridge {
         trustAction: "script"
       }
     }
+    if (provider.id === "node") {
+      const prefix = "/data/data/dev.leocode/files/runtimes/node"
+      return {
+        languageId: "node",
+        argv: [`${prefix}/bin/node`, request.file],
+        env: {
+          PATH: `${prefix}/bin:/system/bin:/system/xbin`,
+          LD_LIBRARY_PATH: `${prefix}/lib`,
+          NODE_PATH: `${prefix}/lib/node_modules`,
+          TMPDIR: "/data/data/dev.leocode/files/tmp"
+        },
+        cwd: null,
+        trustAction: "script"
+      }
+    }
+    if (provider.id === "php") {
+      const prefix = "/data/data/dev.leocode/files/runtimes/php"
+      return {
+        languageId: "php",
+        argv: [`${prefix}/bin/php`, request.file],
+        env: {
+          PATH: `${prefix}/bin:/system/bin:/system/xbin`,
+          LD_LIBRARY_PATH: `${prefix}/lib`,
+          PHPRC: `${prefix}/etc/php`,
+          TMPDIR: "/data/data/dev.leocode/files/tmp"
+        },
+        cwd: null,
+        trustAction: "script"
+      }
+    }
+    if (provider.id === "java") {
+      const prefix = "/data/data/dev.leocode/files/runtimes/java"
+      const jdk = `${prefix}/lib/jvm`
+      return {
+        languageId: "java",
+        argv: [`${jdk}/bin/java`, request.file],
+        env: {
+          PATH: `${jdk}/bin:${prefix}/bin:/system/bin:/system/xbin`,
+          JAVA_HOME: jdk,
+          LD_LIBRARY_PATH: `${prefix}/lib:${jdk}/lib:${jdk}/lib/server`,
+          TMPDIR: "/data/data/dev.leocode/files/tmp"
+        },
+        cwd: null,
+        trustAction: "script"
+      }
+    }
     return {
       languageId: provider.id,
       argv: [provider.id, request.file],
@@ -1873,23 +1976,47 @@ export class MockBridge implements Bridge {
     onProgress: (progress: RuntimeInstallProgress) => void,
     onStart?: (handle: RuntimeInstallHandle) => void
   ): Promise<void> {
-    if (id !== "python") {
+    const packages: Record<string, { version: string; bytes: number }> = {
+      python: { version: "3.14.10", bytes: 23_027_305 },
+      node: { version: "26.15.0", bytes: 44_040_192 },
+      php: { version: "8.5.13", bytes: 52_428_800 },
+      java: { version: "21.0.13.1", bytes: 142_606_336 }
+    }
+    const pkg = packages[id]
+    if (!pkg) {
       throw new BridgeError("E_UNSUPPORTED", `${id} has no package in the mock bridge`)
     }
 
     let cancelled = false
     onStart?.({ cancel: () => { cancelled = true } })
 
+    const megabytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1)
+    const totalMb = megabytes(pkg.bytes)
     // Mirror the real phase sequence so the UI can be exercised in a browser.
     const steps: RuntimeInstallProgress[] = [
-      { phase: "preparing", bytes: 0, total: 0, message: "Preparing python 3.14.10" },
-      { phase: "download", bytes: 0, total: 23_027_305, message: "Downloading 0.0 MB of 22.0 MB" },
-      { phase: "download", bytes: 23_027_305, total: 23_027_305, message: "Downloaded 22.0 MB" },
-      { phase: "verify", bytes: 0, total: 23_027_305, message: "Verifying SHA-256" },
+      { phase: "preparing", bytes: 0, total: 0, message: `Preparing ${id} ${pkg.version}` },
+      {
+        phase: "download",
+        bytes: 0,
+        total: pkg.bytes,
+        message: `Downloading 0.0 MB of ${totalMb} MB`
+      },
+      {
+        phase: "download",
+        bytes: pkg.bytes,
+        total: pkg.bytes,
+        message: `Downloaded ${totalMb} MB`
+      },
+      { phase: "verify", bytes: 0, total: pkg.bytes, message: "Verifying SHA-256" },
       { phase: "extract", bytes: 0, total: 0, message: "Extracting package" },
-      { phase: "configure", bytes: 0, total: 0, message: "Bootstrapping pip" },
-      { phase: "health", bytes: 0, total: 0, message: "Health check passed: 3.14.10" },
-      { phase: "done", bytes: 0, total: 0, message: "python 3.14.10 installed" }
+      {
+        phase: "configure",
+        bytes: 0,
+        total: 0,
+        message: id === "python" ? "Bootstrapping pip" : `Configuring ${id}`
+      },
+      { phase: "health", bytes: 0, total: 0, message: `Health check passed: ${pkg.version}` },
+      { phase: "done", bytes: 0, total: 0, message: `${id} ${pkg.version} installed` }
     ]
 
     for (const step of steps) {

@@ -6,6 +6,7 @@ import dev.leocode.bridge.GitDiffRequest
 import dev.leocode.bridge.GitInitRequest
 import dev.leocode.bridge.GitLogRequest
 import dev.leocode.bridge.GitPathsRequest
+import dev.leocode.bridge.GitRemoteSetRequest
 import dev.leocode.bridge.GitRepoRequest
 import dev.leocode.bridge.GitSyncRequest
 import dev.leocode.bridge.NoopStreamSink
@@ -27,6 +28,9 @@ import org.junit.Test
  * store uses the JVM test cipher.
  */
 class GitEngineTest {
+
+    /** One long newline-free line; repeated by the huge-diff test past the diff cap. */
+    private val ChannelLine = "overflow-" + "x".repeat(200)
 
     @Test
     fun `init add commit status log and diff`() {
@@ -202,6 +206,94 @@ class GitEngineTest {
         assertFalse(reply.ours!!.contains("theirs line"))
         assertTrue(reply.theirs!!.contains("theirs line"))
         assertFalse(reply.binary)
+    }
+
+    @Test
+    fun `capped diff stream aborts past the limit instead of buffering it all`() {
+        // M-5: the sink must stop the producer past limit+margin.
+        val stream = GitEngine.CappedOutputStream(maxBytes = 1024)
+        try {
+            stream.write(ByteArray(4096))
+            throw AssertionError("expected DiffTooLargeException")
+        } catch (_: GitEngine.DiffTooLargeException) {
+            // expected
+        }
+        assertTrue(stream.truncated)
+        assertEquals(1024, stream.toByteArray().size)
+    }
+
+    @Test
+    fun `huge diff returns a truncated prefix`() {
+        val engine = engine()
+        engine.init(GitInitRequest())
+        val big = ChannelLine.repeat(2000)
+        File(workspace, "big.txt").writeText(big)
+        engine.add(GitPathsRequest(paths = listOf("big.txt")))
+        engine.commit(GitCommitRequest(message = "big"))
+
+        File(workspace, "big.txt").writeText(big + "changed\n")
+        val diff = engine.diff(GitDiffRequest(file = "big.txt", maxBytes = 1024))
+
+        assertTrue(diff.truncated)
+        assertTrue(diff.diff.length <= 1024)
+        assertTrue(diff.diff.contains("big.txt"))
+    }
+
+    @Test
+    fun `token keys are scoped to scheme host and port`() {
+        // M-6: the same host under a different scheme or port is a different
+        // origin and must not share a token.
+        val engine = engine()
+        assertEquals("token:https://github.example.com:443", engine.tokenKeyOf("https://github.example.com/org/repo.git"))
+        assertEquals("token:https://github.example.com:8443", engine.tokenKeyOf("https://github.example.com:8443/org/repo.git"))
+        assertEquals("token:http://github.example.com:80", engine.tokenKeyOf("http://github.example.com/org/repo.git"))
+        assertEquals(null, engine.tokenKeyOf("git@github.example.com:org/repo.git"))
+        assertEquals(null, engine.tokenKeyOf("ssh://git@github.example.com/org/repo.git"))
+    }
+
+    @Test
+    fun `tokens are never offered to http urls`() {
+        // M-6: plain http must never receive a token, even one saved for the
+        // same host over https.
+        val engine = engine()
+        assertTrue(engine.isHttpUrl("http://github.example.com/org/repo.git"))
+        assertFalse(engine.isHttpUrl("https://github.example.com/org/repo.git"))
+        assertFalse(engine.isHttpUrl("git@github.example.com:org/repo.git"))
+    }
+
+    @Test
+    fun `a token saved for https does not leak to an http remote on the same host`() {
+        // M-6 integration: remotes() reports hasToken from the scoped key.
+        val engine = engine()
+        engine.init(GitInitRequest())
+
+        engine.setRemote(
+            GitRemoteSetRequest(
+                name = "secure",
+                url = "https://github.example.com/org/repo.git",
+                authKind = "https",
+                token = "s3cret"
+            )
+        )
+        engine.setRemote(
+            GitRemoteSetRequest(
+                name = "plain",
+                url = "http://github.example.com/org/repo.git",
+                authKind = "https"
+            )
+        )
+        engine.setRemote(
+            GitRemoteSetRequest(
+                name = "otherport",
+                url = "https://github.example.com:8443/org/repo.git",
+                authKind = "https"
+            )
+        )
+
+        val remotes = engine.remotes(GitRepoRequest()).remotes.associateBy { it.name }
+        assertTrue(remotes.getValue("secure").hasToken)
+        assertFalse("http remote must not see the https token", remotes.getValue("plain").hasToken)
+        assertFalse("other port must not see the token", remotes.getValue("otherport").hasToken)
     }
 
     private val workspace: File by lazy {

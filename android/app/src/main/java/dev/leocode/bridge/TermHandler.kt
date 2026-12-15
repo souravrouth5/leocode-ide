@@ -27,6 +27,7 @@ class TermHandler(
     private val jail: PathJail,
     private val childEnv: Map<String, String>,
     private val registry: TerminalRegistry,
+    private val activeRoot: () -> File = { workspace.defaultWorkspace },
     private val json: Json = BridgeJson.value,
     private val rootManager: dev.leocode.core.RootManager? = null
 ) : AsyncBridgeHandler, Closeable {
@@ -279,7 +280,10 @@ class TermHandler(
     }
 
     private fun resolve(raw: String): File = try {
-        jail.resolve(raw, workspace.defaultWorkspace)
+        // A relative cwd belongs to the active workspace, not the default one;
+        // otherwise opening a terminal in workspace B spawns in workspace A
+        // (M-7, the Task 27 fix ProcHandler already has).
+        jail.resolve(raw, activeRoot())
     } catch (e: SecurityException) {
         throw BridgeException(ErrorCode.E_PATH_OUTSIDE_ROOT, "path is outside the allowed roots")
     }

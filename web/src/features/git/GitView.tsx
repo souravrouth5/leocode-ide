@@ -48,12 +48,15 @@ function ChangeRow({
   change,
   actionLabel,
   onAction,
-  onOpen
+  onOpen,
+  disabled = false
 }: {
   change: GitFileChange
   actionLabel: string
   onAction: () => void
   onOpen: () => void
+  /** While a Git operation is in flight the stage/unstage action is off (M-14). */
+  disabled?: boolean
 }) {
   return (
     <li className={"git-file status-" + change.status}>
@@ -63,7 +66,7 @@ function ChangeRow({
         </span>
         <span className="git-file-path">{change.path}</span>
       </button>
-      <button className="btn tiny" onClick={onAction}>
+      <button className="btn tiny" disabled={disabled} onClick={onAction}>
         {actionLabel}
       </button>
     </li>
@@ -282,6 +285,7 @@ export function GitView() {
                         key={"staged-" + change.path}
                         change={change}
                         actionLabel="Unstage"
+                        disabled={busy}
                         onAction={() => void git.getState().unstage([change.path])}
                         onOpen={() => void git.getState().openDiff(change.path, true)}
                       />
@@ -294,7 +298,7 @@ export function GitView() {
                 <section className="git-section">
                   <h3 className="git-section-head">
                     Changes
-                    <button className="btn tiny" onClick={stageAll}>
+                    <button className="btn tiny" disabled={busy} onClick={stageAll}>
                       Stage all
                     </button>
                   </h3>
@@ -304,6 +308,7 @@ export function GitView() {
                         key={"changed-" + change.path}
                         change={change}
                         actionLabel="Stage"
+                        disabled={busy}
                         onAction={() => void git.getState().stage([change.path])}
                         onOpen={() => void git.getState().openDiff(change.path)}
                       />
@@ -313,6 +318,7 @@ export function GitView() {
                         key={"untracked-" + change.path}
                         change={change}
                         actionLabel="Stage"
+                        disabled={busy}
                         onAction={() => void git.getState().stage([change.path])}
                         onOpen={() => void git.getState().openDiff(change.path)}
                       />
@@ -335,7 +341,7 @@ export function GitView() {
                 </label>
                 <button
                   className="btn primary"
-                  disabled={staged.length === 0 || !message.trim()}
+                  disabled={busy || staged.length === 0 || !message.trim()}
                   onClick={() => void submitCommit()}
                 >
                   <CheckIcon size={16} />

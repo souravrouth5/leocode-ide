@@ -95,6 +95,19 @@ class RuntimeInstallerTest {
     }
 
     @Test
+    fun `one shared key signs every runtime manifest`() {
+        // python/node/php/java manifests are all verified against
+        // RuntimeKeys.PYTHON; RUNTIME is an alias for the same key bytes.
+        assertTrue(RuntimeKeys.RUNTIME.contentEquals(RuntimeKeys.PYTHON))
+        assertTrue(RuntimeKeys.RUNTIME === RuntimeKeys.PYTHON)
+        assertEquals(32, RuntimeKeys.PYTHON.size)
+        assertEquals(
+            "3552be7042e2dbb9a0088580db46fd2adb23139ad5b33cee11aef7209a96c95e",
+            RuntimeKeys.FINGERPRINT
+        )
+    }
+
+    @Test
     fun `normalizes a manifest path`() {
         assertEquals("bin/python3", RuntimeInstaller.normalizeRelative("./bin//python3"))
         val error = assertThrows(RuntimeInstallException::class.java) {

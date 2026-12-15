@@ -38,7 +38,10 @@ import dev.leocode.core.TrustStore
 import dev.leocode.core.UpdateChecker
 import dev.leocode.core.UpdateInstaller
 import dev.leocode.core.Workspace
+import dev.leocode.core.language.JavaLanguageProvider
 import dev.leocode.core.language.LanguageRegistry
+import dev.leocode.core.language.NodeLanguageProvider
+import dev.leocode.core.language.PhpLanguageProvider
 import dev.leocode.core.language.PythonLanguageProvider
 import dev.leocode.core.secrets.AndroidSecretCipher
 import dev.leocode.core.secrets.FileSecretStore
@@ -264,7 +267,7 @@ class AppGraph(private val app: Application) {
         log = { android.util.Log.i("LeoCodeRoot", it) }
     )
     private val procHandler = ProcHandler(workspace, jail, supervisor, activeRoot, json, rootManager)
-    private val terminalHandler = TermHandler(workspace, jail, childEnv, terminals, json, rootManager)
+    private val terminalHandler = TermHandler(workspace, jail, childEnv, terminals, activeRoot, json, rootManager)
     private val runtimeHandler = RuntimeHandler(
         app,
         workspace,
@@ -282,7 +285,18 @@ class AppGraph(private val app: Application) {
 
     /** Language providers (Task 30, D-017). */
     val languageRegistry = LanguageRegistry(
-        listOf(PythonLanguageProvider(workspace))
+        listOf(
+            PythonLanguageProvider(workspace),
+            NodeLanguageProvider(
+                workspace,
+                extraEnv = mapOf(
+                    "HOME" to workspace.home.absolutePath,
+                    "npm_config_cache" to File(workspace.home, ".npm").absolutePath
+                )
+            ),
+            PhpLanguageProvider(workspace),
+            JavaLanguageProvider(workspace)
+        )
     )
 
     private val languageHandler = LanguageHandler(

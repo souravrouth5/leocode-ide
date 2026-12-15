@@ -93,3 +93,38 @@ Serve `index/` as a static site and point pip at it with
 
 Outputs go to `out/` (git-ignored). Track C1 (a `termux-packages` fork) stays
 deferred; see the plan for when broad `pip`/npm compatibility would justify it.
+
+## Node / PHP / Java runtime tarballs (Termux debs)
+
+`scripts/build-runtime-package.py` builds installable runtime tarballs for
+Node, PHP and Java (the D-017 follow-on languages) from Termux `.deb`
+packages — a static-repackage of upstream binaries, unlike the Python
+artifact above which CI mirrors unmodified. See
+[`../docs/reports/runtimes-packaging.md`](../docs/reports/runtimes-packaging.md)
+for the design note, the Termux quirks found, and the app-side extractor
+caveat that must be resolved before these tarballs can install.
+
+```bash
+python3 scripts/build-runtime-package.py node            # also: php, java
+python3 scripts/build-runtime-package.py node --dry-run  # closure only
+python3 scripts/build-runtime-package.py java --keep     # keep the work tree
+```
+
+It resolves the full dependency closure from the Termux
+`binary-aarch64` Packages index (first alternative per `Depends` clause),
+downloads the debs with curl (retry + resume, size-checked against the
+index), extracts them with `dpkg-deb -x` and merges them by stripping the
+`data/data/com.termux/files/usr/` root, so `bin/`, `lib/` and `etc/` sit at
+the tarball root (`install.layout: "prefix"`, `strip: 0`). Post-processing
+rewrites absolute Termux symlinks and shebangs to relative/`/usr/bin/env`
+forms, normalises the JDK to `lib/jvm`, writes a minimal `etc/php/php.ini`,
+and drops dangling links. Output is deterministic (sorted entries,
+mtime/uid/gid 0, zero-time gzip header), so rebuilds are byte-identical.
+
+Outputs land in `runtime-packaging/out/runtimes/`:
+`<id>-<version>-android-arm64.tar.gz` plus `<id>-manifest.json` (schema 1,
+unsigned). The tool prints the manifest JSON to stdout. Nothing is signed
+here — the parent signs with `scripts/sign-manifest.sh` (offline key),
+uploads the tarballs to the `runtimes-v1` GitHub release the manifests
+point at, and copies the signed manifests to
+`android/app/src/main/assets/runtime/<id>.json` (with their `.sig` files).

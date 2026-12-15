@@ -38,6 +38,7 @@ import dev.leocode.ssh.SshKeyStore
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.security.KeyPair
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -94,6 +95,9 @@ class GitEngine(
     companion object {
         const val MAX_LOG = 200
         const val MAX_DIFF_BYTES = 262_144
+
+        /** Bytes kept past the cap before the stream aborts; keeps memory bounded. */
+        internal const val DIFF_LIMIT_MARGIN = 64 * 1024
         private const val TOKEN_PREFIX = "token:"
         private const val AUTH_KIND_KEY = "leocodeAuthKind"
         private const val USERNAME_KEY = "leocodeUsername"
@@ -187,29 +191,77 @@ class GitEngine(
         val git = requireRepo(request.path)
         return git.use {
             val file = request.file?.let { sanitizePath(it) }
-            val out = ByteArrayOutputStream()
+            // Stream through a capped sink (M-5): the whole diff is never
+            // buffered before the cap is applied. The limit is clamped first
+            // and the truncated flag compares against that same limit.
+            val limit = request.maxBytes.coerceIn(1024, MAX_DIFF_BYTES)
+            val out = CappedOutputStream(limit + DIFF_LIMIT_MARGIN)
             try {
                 val command = it.diff()
                     .setCached(request.staged)
                     .setOutputStream(out)
                 if (file != null) command.setPathFilter(PathFilter.create(file))
                 command.call()
+            } catch (e: DiffTooLargeException) {
+                // Expected once the cap is exceeded: fall through and report
+                // the streamed prefix as a truncated diff, not an error.
             } catch (e: Exception) {
-                throw mapError(e, null)
+                if (!out.truncated) throw mapError(e, null)
+                // A failure caused by our own abort mid-stream: the prefix is
+                // still a valid (truncated) diff to return.
             }
-            val bytes = out.toByteArray()
-            val text = String(bytes, Charsets.UTF_8)
+            val text = String(out.toByteArray(), Charsets.UTF_8)
             val binary = text.contains("Binary files") || text.contains("GIT binary patch")
-            val truncated = bytes.size > request.maxBytes.coerceAtLeast(1024)
-            val limit = request.maxBytes.coerceIn(1024, MAX_DIFF_BYTES)
             val capped = if (text.length > limit) text.substring(0, limit) else text
             GitDiffReply(
                 file = file,
                 diff = if (binary) "" else capped,
-                truncated = truncated || capped.length < text.length,
+                truncated = out.truncated || capped.length < text.length,
                 binary = binary
             )
         }
+    }
+
+    /** Thrown by [CappedOutputStream] once the buffered prefix is complete. */
+    internal class DiffTooLargeException : IOException("diff exceeds the buffered limit")
+
+    /**
+     * An [OutputStream] that buffers at most [maxBytes] and then aborts the
+     * producer by throwing [DiffTooLargeException] (M-5). JGit stops writing
+     * on the first failing write, so a huge diff costs bounded memory instead
+     * of OOM-killing the app. [truncated] reports whether the producer was cut.
+     */
+    internal class CappedOutputStream(private val maxBytes: Int) : OutputStream() {
+        private val buffer = ByteArrayOutputStream()
+
+        var truncated: Boolean = false
+            private set
+
+        init {
+            require(maxBytes >= 0) { "maxBytes must not be negative" }
+        }
+
+        override fun write(b: Int) {
+            if (truncated) throw DiffTooLargeException()
+            if (buffer.size() >= maxBytes) {
+                truncated = true
+                throw DiffTooLargeException()
+            }
+            buffer.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (truncated) throw DiffTooLargeException()
+            if (len > maxBytes - buffer.size()) {
+                val keep = (maxBytes - buffer.size()).coerceAtLeast(0)
+                if (keep > 0) buffer.write(b, off, keep)
+                truncated = true
+                throw DiffTooLargeException()
+            }
+            buffer.write(b, off, len)
+        }
+
+        fun toByteArray(): ByteArray = buffer.toByteArray()
     }
 
     fun log(request: GitLogRequest): GitLogReply {
@@ -326,10 +378,12 @@ class GitEngine(
             if (request.keyId.isNullOrBlank()) config.unset("remote", name, KEY_ID_KEY)
             else config.setString("remote", name, KEY_ID_KEY, request.keyId.trim())
 
-            val host = hostOf(url)
-            if (request.token != null && host != null) {
-                if (request.token.isEmpty()) secrets.delete(TOKEN_PREFIX + host)
-                else secrets.put(TOKEN_PREFIX + host, request.token.toByteArray())
+            // Keyed by scheme+host+port (M-6): a token saved for one origin
+            // must never be presented to a different scheme, host or port.
+            val tokenKey = tokenKeyOf(url)
+            if (request.token != null && tokenKey != null) {
+                if (request.token.isEmpty()) secrets.delete(tokenKey)
+                else secrets.put(tokenKey, request.token.toByteArray())
             }
             try {
                 config.save()
@@ -699,13 +753,12 @@ class GitEngine(
         val current = repo.config.getString("branch", repo.branch ?: "", "remote")
         val remotes = config.getSubsections("remote").sorted().map { name ->
             val url = config.getString("remote", name, "url").orEmpty()
-            val host = hostOf(url)
             GitRemoteInfo(
                 name = name,
                 url = url,
                 authKind = config.getString("remote", name, AUTH_KIND_KEY) ?: "none",
                 username = config.getString("remote", name, USERNAME_KEY),
-                hasToken = host != null && secrets.has(TOKEN_PREFIX + host),
+                hasToken = tokenKeyOf(url)?.let { secrets.has(it) } ?: false,
                 keyId = config.getString("remote", name, KEY_ID_KEY)
             )
         }
@@ -813,7 +866,7 @@ class GitEngine(
                     credentials = null,
                     callback = TransportConfigCallback { transport ->
                         if (transport is SshTransport) transport.sshSessionFactory = factory
-                        applyCredentials(transport, kind, request, stored)
+                        applyCredentials(transport, kind, request, stored, url)
                     },
                     factory = factory
                 )
@@ -821,23 +874,28 @@ class GitEngine(
             return Auth(
                 credentials = null,
                 callback = TransportConfigCallback { transport ->
-                    applyCredentials(transport, kind, request, stored)
+                    applyCredentials(transport, kind, request, stored, url)
                 },
                 factory = null
             )
         }
 
-        val host = hostOf(url)
         val username = request?.username?.takeIf { it.isNotBlank() }
             ?: stored?.username?.takeIf { it.isNotBlank() }
             ?: "x-access-token"
-        val token = request?.token?.takeIf { it.isNotEmpty() }
-            ?: host?.let { secrets.get(TOKEN_PREFIX + it)?.toString(Charsets.UTF_8) }
+        // Never send a token over plain http:// (M-6): it would travel in
+        // cleartext Basic auth. Such remotes get no credentials at all.
+        val token = if (isHttpUrl(url)) {
+            null
+        } else {
+            request?.token?.takeIf { it.isNotEmpty() }
+                ?: tokenKeyOf(url)?.let { secrets.get(it)?.toString(Charsets.UTF_8) }
+        }
         val credentials = token?.let { UsernamePasswordCredentialsProvider(username, it) }
         return Auth(
             credentials = credentials,
             callback = TransportConfigCallback { transport ->
-                applyCredentials(transport, kind, request, stored)
+                applyCredentials(transport, kind, request, stored, url)
             },
             factory = null
         )
@@ -847,8 +905,12 @@ class GitEngine(
         transport: Transport,
         kind: String,
         request: GitAuth?,
-        stored: GitRemoteInfo?
+        stored: GitRemoteInfo?,
+        url: String? = null
     ) {
+        // Refuse to send a token over http:// regardless of the auth kind the
+        // caller picked (M-6); cleartext Basic auth would leak it.
+        if (url != null && isHttpUrl(url)) return
         val token = request?.token?.takeIf { it.isNotEmpty() }
         if (kind == "https" && token != null) {
             val username = request.username?.takeIf { it.isNotBlank() }
@@ -1015,6 +1077,41 @@ class GitEngine(
         val withoutQuery = url.substringBefore('?').substringBefore('#').trimEnd('/')
         val name = withoutQuery.substringAfterLast('/').substringAfterLast(':').removeSuffix(".git")
         return name.ifBlank { "repository" }
+    }
+
+    /** True for a plain-`http://` URL, where tokens must never be sent (M-6). */
+    internal fun isHttpUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return try {
+            java.net.URI(trimmed).scheme.equals("http", ignoreCase = true)
+        } catch (_: Exception) {
+            trimmed.startsWith("http://", ignoreCase = true)
+        }
+    }
+
+    /**
+     * The SecretStore key for a remote's token: scheme+host+port (M-6), so a
+     * token saved for `https://github.com` is never presented to a different
+     * account, port or scheme on the same host. The port is the explicit port
+     * or the scheme default (443 for https, 80 for http); URLs without a host
+     * (scp-like SSH) get no token key because tokens are HTTP credentials.
+     */
+    internal fun tokenKeyOf(url: String): String? {
+        val trimmed = url.trim()
+        return try {
+            val uri = java.net.URI(trimmed)
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "https" && scheme != "http") return null
+            val host = uri.host?.lowercase() ?: return null
+            val port = when {
+                uri.port >= 0 -> uri.port
+                scheme == "https" -> 443
+                else -> 80
+            }
+            TOKEN_PREFIX + scheme + "://" + host + ":" + port
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun hostOf(url: String): String? {

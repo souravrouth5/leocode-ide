@@ -334,6 +334,63 @@ describe("AndroidBridge transport (Task 11)", () => {
     expect(() => channel.emit(0, "term.data", { b64: "not-base64!!" })).not.toThrow()
   })
 
+  it("continues a run stream after a throwing event handler (M-15)", async () => {
+    const channel = new FakeChannel()
+    const onBackgroundError = vi.fn()
+    const bridge = new AndroidBridge(channel, { onBackgroundError })
+
+    const received: string[] = []
+    let calls = 0
+    const pending = bridge.run(["echo", "hi"], ".", (event) => {
+      calls += 1
+      if (calls === 1) throw new Error("consumer exploded")
+      received.push(event.data)
+    })
+    channel.reply(0, { jobId: "job-1" })
+    await Promise.resolve()
+
+    channel.emit(0, "proc.stdout", { data: "first" })
+    channel.emit(0, "proc.stdout", { data: "second" })
+    expect(received).toEqual(["second"])
+
+    // The dropped event is reported, not fatal to the stream.
+    expect(onBackgroundError).toHaveBeenCalled()
+    const reported = onBackgroundError.mock.calls[0][0] as AppError
+    expect(reported.message).toContain("proc.stdout")
+    expect(reported.message).toContain("consumer exploded")
+
+    // The exit event still arrives and settles the run promise.
+    channel.emit(0, "proc.exit", { code: 7 })
+    await expect(pending).resolves.toBe(7)
+  })
+
+  it("keeps a terminal alive after a throwing data handler (M-15)", async () => {
+    const channel = new FakeChannel()
+    const bridge = new AndroidBridge(channel)
+
+    const exits: number[] = []
+    let dataCalls = 0
+    const opening = bridge.openTerminal({
+      cwd: ".",
+      cols: 80,
+      rows: 24,
+      onData: () => {
+        dataCalls += 1
+        if (dataCalls === 1) throw new Error("render exploded")
+      },
+      onExit: (code) => exits.push(code)
+    })
+    channel.reply(0, { sessionId: "s1", pid: 1 })
+    await opening
+
+    channel.emit(0, "term.data", { b64: btoa("hi") })
+    channel.emit(0, "term.data", { b64: btoa("yo") })
+    expect(dataCalls).toBe(2)
+
+    channel.emit(0, "term.exit", { code: 3 })
+    expect(exits).toEqual([3])
+  })
+
   it("acks terminal data only after it is rendered", async () => {
     const channel = new FakeChannel()
     const bridge = new AndroidBridge(channel)

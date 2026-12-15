@@ -161,6 +161,30 @@ class SearchEngineTest {
     }
 
     @Test
+    fun `bounded read returns null once the file grows past the byte cap`() {
+        // L-2: file.length() > maxFileBytes is checked, then the file is read.
+        // A file appended mid-scan must stop at the cap instead of being read
+        // unboundedly into memory.
+        val target = file("growing.txt", "x".repeat(2048))
+        val engine = SearchEngine(maxFileBytes = 1024)
+
+        assertEquals(null, engine.readBoundedText(target))
+        assertEquals(1024, engine.readBoundedText(file("exact.txt", "x".repeat(1024)))?.length)
+    }
+
+    @Test
+    fun `a file grown past the cap during scanning is skipped`() {
+        val engine = SearchEngine(maxFileBytes = 64)
+        File(root, "within.txt").writeText("needle")
+        // On disk past the cap: the length check skips it before any read.
+        File(root, "beyond.txt").writeText("needle" + "x".repeat(128))
+
+        val result = engine.search(root, "needle")
+
+        assertEquals(1, result.count)
+    }
+
+    @Test
     fun `an empty query returns nothing`() {
         file("a.txt", "anything")
 

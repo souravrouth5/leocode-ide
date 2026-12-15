@@ -38,6 +38,13 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider
 object Crypto {
 
     private const val PBKDF2_ITERATIONS = 120_000
+
+    /**
+     * Upper bound accepted from a stored blob header (L-3). The count comes from
+     * untrusted on-disk data, so a huge value must be rejected before PBKDF2 runs
+     * instead of spinning a bridge thread for minutes or hours.
+     */
+    internal const val MAX_PBKDF2_ITERATIONS = 2_000_000
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
@@ -168,7 +175,9 @@ object Crypto {
         val saltLength = blob[5].toInt() and 0xff
         val iterations = readInt(blob, 6)
         var offset = 10
-        if (saltLength != SALT_BYTES || iterations <= 0) {
+        if (saltLength != SALT_BYTES || iterations <= 0 ||
+            iterations > MAX_PBKDF2_ITERATIONS
+        ) {
             throw java.io.IOException("stored key is corrupt")
         }
         val salt = blob.copyOfRange(offset, offset + saltLength)

@@ -129,6 +129,29 @@ ERROR: Network is unreachable
       expect(result.kind).toBe("OFFLINE")
       expect(result.explanation).toBe(PIP_ERROR_EXPLANATIONS.OFFLINE)
     })
+
+    it("classifies connection-reset retry bursts as OFFLINE (M-13)", () => {
+      const resetFixture = `
+Collecting requests
+  WARNING: Retrying (Retry(total=4, connect=None, read=None, redirect=None, status=None)) after connection broken by 'ProtocolError('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))': /simple/requests/
+ERROR: Could not fetch URL https://pypi.org/simple/requests/: HTTPSConnectionPool(host='pypi.org', port=443): Max retries exceeded with url: /simple/requests/ (Caused by ProtocolError('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer')))
+`
+      const result = classifyPipError(resetFixture)
+      expect(result.kind).toBe("OFFLINE")
+      expect(result.package).toBe("requests")
+    })
+
+    it("classifies bare connection-reset lines as OFFLINE (M-13)", () => {
+      expect(
+        classifyPipError("ERROR: ConnectionResetError: [Errno 104] Connection reset by peer").kind
+      ).toBe("OFFLINE")
+      expect(
+        classifyPipError("Read timed out. (read timeout=15)").kind
+      ).toBe("OFFLINE")
+      expect(
+        classifyPipError("Max retries exceeded with url: /simple/flask/").kind
+      ).toBe("OFFLINE")
+    })
   })
 
   describe("DISK_FULL", () => {
@@ -183,6 +206,32 @@ Collecting something
       expect(isPipFailure("ERROR: No matching distribution found")).toBe(true)
       expect(isPipFailure(["line 1", "error: command 'gcc' failed"])).toBe(true)
       expect(isPipFailure("")).toBe(false)
+    })
+
+    it("names the package from the last failing context, not the first Collecting (M-13)", () => {
+      const log = [
+        "Collecting innocent",
+        "  Downloading innocent-1.0.tar.gz (10 kB)",
+        "Collecting brokenpkg",
+        "  ERROR: Failed building wheel for brokenpkg"
+      ].join("\n")
+      // The first Collecting names an innocent package; the failure is on the later one.
+      expect(extractPackageName(log)).toBe("brokenpkg")
+
+      const wheelLog = [
+        "Collecting alpha-package",
+        "Collecting beta-package",
+        "Building wheel for beta-package (pyproject.toml) ... error",
+        "ERROR: Failed building wheel for beta-package"
+      ].join("\n")
+      expect(extractPackageName(wheelLog)).toBe("beta-package")
+
+      const reqLog = [
+        "Collecting first-pkg",
+        "ERROR: Could not find a version that satisfies the requirement second-pkg (from versions: none)",
+        "ERROR: No matching distribution found for third-pkg"
+      ].join("\n")
+      expect(extractPackageName(reqLog)).toBe("second-pkg")
     })
 
     it("handles string array log input as well as single string", () => {

@@ -56,6 +56,97 @@ for tag in v0.1.0-rc01 v0.1.0-rc08 v01.2.3 v0.0.0-rc0 v2100.0.0 \
   fi
 done
 
+# ---------------------------------------------------------------- M-16 cap
+# Single cap (M-16): VERSION_CODE_CAP = 2_100_000_000. Tag codes must stay
+# below it, the nightly band [2_099_100_000, CAP) must stay strictly below it,
+# and scripts/build-release.sh must reject codes at/above it. These pins read
+# the three places the cap is stated so a drift in any one fails here.
+VERSION_CODE_CAP=2100000000
+NIGHTLY_BASE=2099100000
+TAG_MAX=$(( 2099 * 1000000 + 99 * 1000 + 99 * 10 + 9 ))   # 2_099_099_999
+
+tag_max_out="$("$root/scripts/version-from-tag.sh" v2099.99.99)" || tag_max_out=""
+tag_max_code="$(sed -n 's/^VERSION_CODE=//p' <<<"$tag_max_out")"
+if [[ "$tag_max_code" == "$TAG_MAX" ]] && (( TAG_MAX < VERSION_CODE_CAP && TAG_MAX < NIGHTLY_BASE )); then
+  pass "tag maximum $TAG_MAX is below the nightly band and the cap"
+else
+  bad "tag maximum pin" "got '$tag_max_code', want $TAG_MAX"
+fi
+
+# The nightly formula from ci.yml: BASE + run_number must stay below the cap
+# for every plausible run_number (the band is 900_000 wide), and must stay
+# above every tag code.
+nightly_ok=1
+for run_number in 1 2 1000 899999; do
+  nightly_code=$(( NIGHTLY_BASE + run_number ))
+  if (( nightly_code >= VERSION_CODE_CAP || nightly_code <= TAG_MAX )); then
+    nightly_ok=0
+  fi
+done
+if [[ "$nightly_ok" -eq 1 ]]; then
+  pass "nightly band stays below the cap and above every tag code"
+else
+  bad "nightly band pin"
+fi
+
+# ci.yml must state the same cap, the same nightly base, and the band guard.
+ci="$root/.github/workflows/ci.yml"
+if grep -q "VERSION_CODE=\$((2099100000 + GITHUB_RUN_NUMBER))" "$ci" &&
+   grep -q "VERSION_CODE >= 2100000000" "$ci" &&
+   grep -q "VERSION_CODE_CAP = 2_100_000_000" "$ci"; then
+  pass "ci.yml nightly band and cap match the pins"
+else
+  bad "ci.yml nightly/cap pin"
+fi
+
+# build-release.sh must reject a code at the cap. It validates the code before
+# any keystore/Gradle work, so a cap code must exit 2 with no Gradle run.
+if "$root/scripts/build-release.sh" 0.1.0 "$VERSION_CODE_CAP" >/dev/null 2>&1; then
+  bad "build-release.sh rejects the cap code"
+else
+  pass "build-release.sh rejects the cap code"
+fi
+# ... and the first value above the cap, and an Int.MAX_VALUE the old bound
+# used to accept.
+for code in 2100000001 2147483647; do
+  if "$root/scripts/build-release.sh" 0.1.0 "$code" >/dev/null 2>&1; then
+    bad "build-release.sh rejects $code"
+  else
+    pass "build-release.sh rejects $code"
+  fi
+done
+
+# --------------------------------------------------------------------- L-11
+# build_android_wheel.py must pick the numerically newest python3.* headers,
+# not the lexicographically last name (as strings python3.14 < python3.9, so
+# name sorting compiles against the wrong, older Python).
+if python3 - "$root" <<'PY'
+import sys, tempfile
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1] + "/runtime-packaging")
+import build_android_wheel as wheel
+
+
+def pick(names):
+    with tempfile.TemporaryDirectory() as tmp:
+        include = Path(tmp) / "include"
+        include.mkdir()
+        for name in names:
+            (include / name).mkdir()
+        return wheel.python_version(Path(tmp))
+
+
+assert pick(["python3.9", "python3.14"]) == (3, 14, "python3.14")
+assert pick(["python3.10", "python3.2"]) == (3, 10, "python3.10")
+assert pick(["python3.9"]) == (3, 9, "python3.9")
+PY
+then
+  pass "wheel builder picks the numerically newest headers (L-11)"
+else
+  bad "wheel builder header selection (L-11)"
+fi
+
 # ---------------------------------------------------------------- manifest
 apk="$tmp/leocode.apk"
 printf 'not really an apk\n' >"$apk"

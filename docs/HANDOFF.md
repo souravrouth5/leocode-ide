@@ -266,6 +266,19 @@ then **M-6 `v0.1.0`** (tag on `main`, stable-channel manifest, rc5 → 0.1.0 in-
 merge is pending — but no green CI run is claimed for the release commit, so get one before tagging
 (the green run 48976052319 is on `feat/dec-12`, not on the merged `main`/release commit).
 
+**Multi-runtime addition (2026-12-15, uncommitted in the working tree on top of the Dec-12
+triage changes):** Node.js 26.15.0, PHP 8.5.13 and OpenJDK 21.0.13.1 were added as
+`LanguageProvider`s (D-019) with signed Termux-derived packages on the `runtimes-v1` GitHub
+prerelease; the installer now uses per-runtime prefixes (`files/runtimes/<id>`, Python keeps
+`usr/`). All three were installed in-app and executed on D2 with the locally built signed
+`0.1.0-rc16` APK (`dist/release/leocode-1016.apk`); evidence:
+[`docs/device-reports/20261215-runtimes-poco.txt`](device-reports/20261215-runtimes-poco.txt),
+packaging design: [`docs/reports/runtimes-packaging.md`](reports/runtimes-packaging.md). D1
+(API 28) has not run the new runtimes yet, and M-2/M-3/M-4/M-6 above are unchanged. Two
+pre-existing dirty-tree test breaks were repaired along the way (`GitEngineTest.ChannelLine`,
+`RootManagerTest` boot-id expectation, `gitStore.test.ts` mocks, `CompatibilityView` template
+seeds) plus a load-flaky `TrustStoreTest` join timeout.
+
 ## Traps that cost time (read before debugging a "network" failure)
 
 1. **Direct internet is blocked on this LAN.** Use the host proxy on `18080` with `adb reverse`.

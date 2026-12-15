@@ -8,8 +8,16 @@
 # Scheme: major*1_000_000 + minor*1_000 + patch*10 + prerelease.
 # `-rcN` uses N (0-8); a final release uses 9, so `v0.1.0-rc2` (1002) sorts
 # before `v0.1.0` (1009). Components are canonical decimal (no leading zeros):
-# major 0-2099, minor 0-99, patch 0-99, which keeps every tag code below
-# 2_099_100_000 and leaves 2_100_000_000+ for nightlies.
+# major 0-2099, minor 0-99, patch 0-99, which keeps every tag code at most
+# 2_099_099_999 (2099*10^6 + 99*10^3 + 99*10 + 9).
+#
+# Single versionCode cap (M-16): VERSION_CODE_CAP = 2_100_000_000 everywhere.
+# No build may mint a code >= CAP. Tag codes stay strictly below the cap and
+# below the nightly band. The nightly band is
+# [2_099_100_000, 2_100_000_000): 2_099_100_000 + GITHUB_RUN_NUMBER, which must
+# stay below CAP (see ci.yml). That keeps nightly > every tag code and every
+# nightly code < CAP, so the rc->rc and nightly update channels still move
+# monotonically forward without exceeding the cap.
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -43,7 +51,12 @@ if (( major > 2099 || minor > 99 || patch > 99 )); then
 fi
 
 code=$(( major * 1000000 + minor * 1000 + patch * 10 + pre ))
-if (( code <= 0 || code >= 2100000000 )); then
+# VERSION_CODE_CAP (M-16): the single cap shared with scripts/build-release.sh,
+# android/app/build.gradle.kts and the nightly band in ci.yml. A tag code at or
+# above the cap is rejected; the component ranges above already keep real tag
+# codes at most 2_099_099_999.
+VERSION_CODE_CAP=2100000000
+if (( code <= 0 || code >= VERSION_CODE_CAP )); then
   echo "error: $tag maps to an invalid versionCode ($code)" >&2
   exit 2
 fi

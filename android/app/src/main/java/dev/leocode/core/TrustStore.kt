@@ -47,6 +47,17 @@ class TrustStore(
     private val clock: () -> Long = System::currentTimeMillis
 ) {
 
+    companion object {
+        /**
+         * Serialises the whole load-modify-save of [grant] and [revoke] (M-3).
+         * Bridge calls run concurrently on a cached thread pool, so without this
+         * two updates can load the same index and the later save silently wins —
+         * resurrecting a just-revoked grant. Static, like FileSecretStore's LOCK,
+         * so separate TrustStore instances over the same file are covered too.
+         */
+        private val LOCK = Any()
+    }
+
     fun check(project: String, action: TrustAction, fingerprint: String): Boolean {
         if (fingerprint.isBlank()) return false
         val entry = load().entries.firstOrNull {
@@ -57,18 +68,22 @@ class TrustStore(
 
     fun grant(project: String, action: TrustAction, fingerprint: String): TrustEntry {
         require(fingerprint.isNotBlank()) { "fingerprint is empty" }
-        val entry = TrustEntry(project, action.wire, fingerprint, clock())
-        val next = load().entries
-            .filterNot { it.project == project && it.action == action.wire } + entry
-        save(TrustIndex(next.sortedWith(compareBy({ it.project }, { it.action }))))
-        return entry
+        return synchronized(LOCK) {
+            val entry = TrustEntry(project, action.wire, fingerprint, clock())
+            val next = load().entries
+                .filterNot { it.project == project && it.action == action.wire } + entry
+            save(TrustIndex(next.sortedWith(compareBy({ it.project }, { it.action }))))
+            entry
+        }
     }
 
     fun revoke(project: String, action: TrustAction? = null) {
-        val next = load().entries.filterNot {
-            it.project == project && (action == null || it.action == action.wire)
+        synchronized(LOCK) {
+            val next = load().entries.filterNot {
+                it.project == project && (action == null || it.action == action.wire)
+            }
+            save(TrustIndex(next))
         }
-        save(TrustIndex(next))
     }
 
     fun list(): List<TrustEntry> = load().entries

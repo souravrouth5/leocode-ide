@@ -26,8 +26,9 @@ class RuntimeInstallException(val code: String, override val message: String) : 
  *
  * Pipeline (Task 25): verify the manifest signature and rollback counter ->
  * check device/space -> resumable download -> SHA-256 -> [SafeExtractor] into
- * `usr.staging` -> launcher + CA + pip -> atomic swap -> health check on the
- * **installed** tree -> keep `usr.old` until the health check passes.
+ * `<id>.staging` -> launcher + CA + pip (python only) -> atomic swap into the
+ * per-runtime prefix from [Workspace.runtimePrefix] -> health check on the
+ * **installed** tree -> keep `<id>.old` until the health check passes.
  *
  * Every phase polls [isCancelled]; a cancel during `configure` or `health`
  * destroys the child process instead of waiting out its timeout.
@@ -38,7 +39,14 @@ class RuntimeInstaller(
     private val state: RuntimeStateStore = RuntimeStateStore(
         File(context.filesDir, "runtime-state.properties")
     ),
-    private val publicKeys: Map<String, ByteArray> = mapOf("python" to RuntimeKeys.PYTHON),
+    // One offline Ed25519 key signs every runtime manifest; RuntimeKeys.PYTHON
+    // (aka RuntimeKeys.RUNTIME) is that shared key.
+    private val publicKeys: Map<String, ByteArray> = mapOf(
+        "python" to RuntimeKeys.PYTHON,
+        "node" to RuntimeKeys.PYTHON,
+        "php" to RuntimeKeys.PYTHON,
+        "java" to RuntimeKeys.PYTHON
+    ),
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) {
 
@@ -74,11 +82,11 @@ class RuntimeInstaller(
         checkSpace(manifest)
         val previousVersion = state.installedVersion(manifest.id)
 
-        val prefix = workspace.usr
+        val prefix = workspace.runtimePrefix(manifest.id)
         val downloadDir = File(context.cacheDir, "runtime-download").apply { mkdirs() }
         val artifact = File(downloadDir, "${manifest.id}-${manifest.version}.tar.gz")
-        val staging = File(workspace.root, "usr.staging")
-        val backup = File(workspace.root, "usr.old")
+        val staging = File(workspace.root, "${manifest.id}.staging")
+        val backup = File(workspace.root, "${manifest.id}.old")
 
         var activated = false
         var hadPrevious = false
@@ -111,7 +119,8 @@ class RuntimeInstaller(
             verifyExecutables(manifest, staging)
             artifact.delete()
 
-            hadPrevious = activate(staging, backup)
+            prefix.parentFile?.mkdirs()
+            hadPrevious = activate(staging, backup, prefix)
             activated = true
             healthCheck(manifest, prefix, onProgress, isCancelled)
             backup.deleteRecursively()
@@ -139,7 +148,7 @@ class RuntimeInstaller(
 
     /** Remove the installed tree, but only if it belongs to [id]. */
     fun uninstall(id: String) {
-        val prefix = workspace.usr
+        val prefix = workspace.runtimePrefix(id)
         val marker = readMarker(prefix)
         if (marker?.id != id) {
             throw RuntimeInstallException(
@@ -160,7 +169,7 @@ class RuntimeInstaller(
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean
     ) {
-        val marker = readMarker(workspace.usr)
+        val marker = readMarker(workspace.runtimePrefix(id))
         if (marker?.id == id) {
             // Do not lower the rollback counter for a repair of the same version.
             state.record(id, marker.versionCode)
@@ -170,10 +179,11 @@ class RuntimeInstaller(
 
     fun catalog(): List<Status> = listIds().map { id ->
         val manifest = runCatching { loadVerifiedManifest(id) }.getOrNull()
-        val marker = readMarker(workspace.usr)
+        val prefix = workspace.runtimePrefix(id)
+        val marker = readMarker(prefix)
         val installed = manifest != null && marker?.id == id
         val healthy = installed && manifest!!.executables.all { relative ->
-            val file = File(workspace.usr, relative)
+            val file = File(prefix, relative)
             file.isFile && file.canExecute()
         }
         Status(
@@ -475,47 +485,59 @@ class RuntimeInstaller(
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean
     ) {
-        emit(onProgress, "configure", 0, 0, "Installing the Python launcher")
+        if (manifest.id == "python") {
+            emit(onProgress, "configure", 0, 0, "Installing the Python launcher")
 
-        val bin = File(staging, "bin").apply { mkdirs() }
-        val launcher = File(bin, "python3")
-        context.assets.open("runtime/python3-launcher").use { input ->
-            FileOutputStream(launcher).use { output -> input.copyTo(output) }
-        }
-        launcher.setExecutable(true, false)
+            val bin = File(staging, "bin").apply { mkdirs() }
+            val launcher = File(bin, "python3")
+            context.assets.open("runtime/python3-launcher").use { input ->
+                FileOutputStream(launcher).use { output -> input.copyTo(output) }
+            }
+            launcher.setExecutable(true, false)
 
-        val etc = File(staging, "etc").apply { mkdirs() }
-        val ca = File(etc, "ca-certificates.pem")
-        context.assets.open("runtime/cacert.pem").use { input ->
-            FileOutputStream(ca).use { output -> input.copyTo(output) }
-        }
+            val etc = File(staging, "etc").apply { mkdirs() }
+            val ca = File(etc, "ca-certificates.pem")
+            context.assets.open("runtime/cacert.pem").use { input ->
+                FileOutputStream(ca).use { output -> input.copyTo(output) }
+            }
 
-        if (isCancelled()) throw RuntimeInstallException("E_CANCELLED", "install cancelled")
+            if (isCancelled()) throw RuntimeInstallException("E_CANCELLED", "install cancelled")
 
-        // Task 24 will ship pip in the artifact. Until then bootstrap it here and
-        // rewrite the shebangs: ensurepip writes the staging path, which stops
-        // existing after the atomic swap (P-05).
-        val pip = File(bin, "pip3")
-        if (!pip.exists()) {
-            emit(onProgress, "configure", 0, 0, "Bootstrapping pip")
-            val result = runProcess(
-                staging,
-                listOf(launcher.path, "-m", "ensurepip", "--upgrade"),
-                runtimeEnv(staging),
-                180_000,
-                isCancelled
-            )
-            if (result.exit != 0) {
-                throw RuntimeInstallException(
-                    "E_IO",
-                    "pip bootstrap failed (exit ${result.exit}): ${result.output.takeLast(400).trim()}"
+            // Task 24 will ship pip in the artifact. Until then bootstrap it here and
+            // rewrite the shebangs: ensurepip writes the staging path, which stops
+            // existing after the atomic swap (P-05).
+            val pip = File(bin, "pip3")
+            if (!pip.exists()) {
+                emit(onProgress, "configure", 0, 0, "Bootstrapping pip")
+                val result = runProcess(
+                    staging,
+                    listOf(launcher.path, "-m", "ensurepip", "--upgrade"),
+                    runtimeEnv(staging),
+                    180_000,
+                    isCancelled
+                )
+                if (result.exit != 0) {
+                    throw RuntimeInstallException(
+                        "E_IO",
+                        "pip bootstrap failed (exit ${result.exit}): ${result.output.takeLast(400).trim()}"
+                    )
+                }
+                rewriteShebangs(
+                    staging,
+                    staging.absolutePath,
+                    workspace.runtimePrefix("python").absolutePath
                 )
             }
-            rewriteShebangs(staging, staging.absolutePath, workspace.usr.absolutePath)
-        }
 
-        // Task 26: `python` and `pip` in the terminal, not just python3/pip3.
-        PythonProject.ensureAliases(bin)
+            // Task 26: `python` and `pip` in the terminal, not just python3/pip3.
+            PythonProject.ensureAliases(bin)
+        } else {
+            // Generic runtimes ship their executables in the artifact; there is
+            // no launcher/CA/pip bootstrap and no Python asset to touch.
+            emit(onProgress, "configure", 0, 0, "Configuring ${manifest.id}")
+            if (isCancelled()) throw RuntimeInstallException("E_CANCELLED", "install cancelled")
+            File(staging, "bin").mkdirs()
+        }
 
         File(staging, MARKER).writeText(
             """{"id":"${manifest.id}","version":"${manifest.version}",""" +
@@ -570,13 +592,30 @@ class RuntimeInstaller(
         val fromManifest = manifest?.env.orEmpty().mapValues { (_, value) ->
             value.replace("{{prefix}}", path).replace("{{tmp}}", workspace.tmp.absolutePath)
         }
-        return workspace.childEnv() + mapOf(
-            "PATH" to listOf("$path/bin", "/system/bin", "/system/xbin").joinToString(":"),
-            "PYTHONHOME" to path,
-            "LD_LIBRARY_PATH" to "$path/lib",
-            "SSL_CERT_FILE" to "$path/etc/ca-certificates.pem",
-            "TMPDIR" to workspace.tmp.absolutePath
-        ) + fromManifest
+        // Python (and the null-manifest configure/ensurepip call, which only
+        // happens for python) keeps the historical defaults, including
+        // PYTHONHOME=<prefix>. Other runtimes must not get PYTHONHOME=<their
+        // prefix>: the base childEnv() PYTHONHOME=usr stays, and the manifest
+        // env (applied last, so it wins) overrides PATH/LD_LIBRARY_PATH/SSL
+        // for node/php/java as appropriate.
+        val isPython = manifest == null || manifest.id == "python"
+        val defaults = if (isPython) {
+            mapOf(
+                "PATH" to listOf("$path/bin", "/system/bin", "/system/xbin").joinToString(":"),
+                "PYTHONHOME" to path,
+                "LD_LIBRARY_PATH" to "$path/lib",
+                "SSL_CERT_FILE" to "$path/etc/ca-certificates.pem",
+                "TMPDIR" to workspace.tmp.absolutePath
+            )
+        } else {
+            mapOf(
+                "PATH" to listOf("$path/bin", "/system/bin", "/system/xbin").joinToString(":"),
+                "LD_LIBRARY_PATH" to "$path/lib",
+                "SSL_CERT_FILE" to "$path/etc/ca-certificates.pem",
+                "TMPDIR" to workspace.tmp.absolutePath
+            )
+        }
+        return workspace.childEnv() + defaults + fromManifest
     }
 
     private data class ProcessResult(val exit: Int, val output: String)
@@ -639,8 +678,8 @@ class RuntimeInstaller(
     // ----------------------------------------------------------------- activate
 
     /** Move staging into place; returns true when a previous tree was kept. */
-    private fun activate(staging: File, backup: File): Boolean {
-        val prefix = workspace.usr
+    private fun activate(staging: File, backup: File, prefix: File): Boolean {
+        prefix.parentFile?.mkdirs()
         var hadPrevious = false
         if (prefix.exists()) {
             backup.deleteRecursively()

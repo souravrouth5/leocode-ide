@@ -124,6 +124,25 @@ class LeoApp : Application() {
                     sweeper.sweepAtomicTemps(listOf(created.workspace.workspacesRoot))
                 }.getOrDefault(0)
                 if (sweptTemps > 0) Log.i("LeoCode", "swept $sweptTemps stale save temp(s)")
+                // `fs.write` under the shared-storage jail leaves the same temps on
+                // shared storage, so sweep that root too — only when it is present
+                // as a directory. An absent or ungranted root lists nothing and is
+                // skipped by the sweeper; plain file checks/listing never prompt
+                // for permission. Swept separately so a huge shared tree cannot
+                // spend the bounded walk budget the workspace sweep above needs.
+                created.sharedStorageRoot
+                    ?.takeIf { it.exists() && it.isDirectory }
+                    ?.let { sharedRoot ->
+                        val sweptSharedTemps = runCatching {
+                            sweeper.sweepAtomicTemps(listOf(sharedRoot))
+                        }.getOrDefault(0)
+                        if (sweptSharedTemps > 0) {
+                            Log.i(
+                                "LeoCode",
+                                "swept $sweptSharedTemps stale save temp(s) on shared storage"
+                            )
+                        }
+                    }
             }
         } catch (error: Throwable) {
             startupError = error.message ?: error.javaClass.simpleName

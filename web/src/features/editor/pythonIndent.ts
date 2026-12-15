@@ -203,7 +203,15 @@ export function calculatePythonIndent(
 
   // If current line itself is an unindenting keyword (e.g. else:, elif, except, finally, case)
   if (CURRENT_LINE_DEDENT_RE.test(currentStripped)) {
-    // If the immediate preceding line ended with a block colon, it belongs to the parent
+    if (prevStripped.endsWith(":")) {
+      // The clause is typed into an empty block: the previous non-empty line
+      // is the header itself. Align else/elif/except/finally with the header
+      // and put case one level in; dedenting past the header lands at the
+      // wrong level (M-12).
+      return /^case\b/.test(currentStripped)
+        ? prevIndent + tabSize
+        : prevIndent
+    }
     return Math.max(0, prevIndent - tabSize)
   }
 

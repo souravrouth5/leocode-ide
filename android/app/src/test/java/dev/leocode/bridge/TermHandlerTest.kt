@@ -37,6 +37,37 @@ class TermHandlerTest {
     }
 
     @Test
+    fun `relative cwd resolves against the active workspace`() {
+        // M-7: term.open with cwd "." must spawn in the active workspace, not
+        // the default one (the Task 27 fix ProcHandler already has).
+        val root = Files.createTempDirectory("leocode-term-handler").toFile().also { it.deleteOnExit() }
+        val workspace = Workspace(root).apply { ensure() }
+        val active = File(workspace.workspacesRoot, "active").apply { mkdirs() }
+        var spawnedCwd: String? = null
+        val registry = TerminalRegistry(spawn = { cwd, _, _, _, _ ->
+            spawnedCwd = cwd
+            FakePty()
+        })
+        val handler = TermHandler(
+            workspace,
+            PathJail(workspaceRoot = workspace.workspacesRoot),
+            emptyMap(),
+            registry,
+            activeRoot = { active }
+        )
+
+        try {
+            handler.handle(
+                "term.open",
+                Json.encodeToJsonElement(TermOpenRequest.serializer(), TermOpenRequest(cwd = ".")).jsonObject
+            )
+            assertEquals(active.canonicalPath, spawnedCwd)
+        } finally {
+            registry.closeAll()
+        }
+    }
+
+    @Test
     fun `root open returns E_ROOT_UNAVAILABLE when root is not available`() {
         val root = Files.createTempDirectory("leocode-term-handler").toFile().also { it.deleteOnExit() }
         val workspace = Workspace(root).apply { ensure() }

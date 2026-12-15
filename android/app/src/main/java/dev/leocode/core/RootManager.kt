@@ -21,7 +21,9 @@ class RootManager(
     private val prefs: RootPrefs,
     private val shellRunner: ShellRunner = ProcessShellRunner(),
     private val pathCandidates: List<String> = DEFAULT_SU_PATHS,
-    private val pathEnv: String? = System.getenv("PATH")
+    private val pathEnv: String? = System.getenv("PATH"),
+    private val bootId: () -> String? = ProcessStartTime::bootId,
+    private val uptimeTicks: () -> Long? = ProcessStartTime::uptimeTicks
 ) {
 
     @Volatile
@@ -120,7 +122,14 @@ class RootManager(
         val enabled: Boolean
     )
 
-    data class RootPid(val pid: Int, val startTime: Long)
+    /**
+     * A root pid captured from `files/run/root/<sessionId>.pid`.
+     *
+     * [bootId] is null for a legacy 2-field record written before boot ids were
+     * stamped. Tick counts are boot-relative, so such a record is only trusted
+     * within the boot that wrote it (see [isSameBoot]).
+     */
+    data class RootPid(val pid: Int, val startTime: Long, val bootId: String? = null)
 
     companion object {
         val DEFAULT_SU_PATHS = listOf(
@@ -181,18 +190,45 @@ class RootManager(
             return "for p in /proc/[0-9]*; do s=\$(sed 's/.*) //' \"\$p/stat\" 2>/dev/null | cut -d' ' -f4); [ \"\$s\" = \"$sid\" ] && kill -$signal \"\${p#/proc/}\" 2>/dev/null; done; true"
         }
 
-        /** Parses "<pid> <starttime>" → RootPid(pid, startTime) or null (missing/garbled/pid<=1). */
+        /**
+         * Parses "<pid> <starttime> [<bootId>]" → RootPid or null (missing/garbled/pid<=1).
+         *
+         * The 3-field line is the current format; a legacy 2-field line parses with a
+         * null boot id. A boot id is a single whitespace-free token: an empty third
+         * field (or "-") is rejected rather than silently treated as legacy.
+         */
         fun parseRootPidFile(text: String): RootPid? {
             val trimmed = text.trim()
             if (trimmed.isEmpty()) return null
             val parts = trimmed.split(Regex("\\s+"))
-            if (parts.size != 2) return null
+            if (parts.size != 2 && parts.size != 3) return null
             val pid = parts[0].toIntOrNull() ?: return null
             if (pid <= 1) return null
             val startTime = parts[1].toLongOrNull() ?: return null
             if (startTime < 0L) return null
-            return RootPid(pid, startTime)
+            val bootId = if (parts.size == 3) {
+                parts[2].takeIf { it.isNotEmpty() && it != "-" } ?: return null
+            } else {
+                null
+            }
+            return RootPid(pid, startTime, bootId)
         }
+
+        /** The on-disk line for a root pidfile: "<pid> <startTime> <bootId>". */
+        fun formatRootPidFile(rp: RootPid): String =
+            if (rp.bootId != null) "${rp.pid} ${rp.startTime} ${rp.bootId}\n"
+            else "${rp.pid} ${rp.startTime}\n"
+
+        /**
+         * Stamps [rp] with the host boot id when it does not already carry one.
+         *
+         * The `su` shell writes only "pid startTime", so the boot id is appended
+         * host-side at capture time. When the host boot id is unreadable the
+         * record keeps a null boot id and is guarded by the uptime check instead
+         * (see [RootManager.isSameBoot]).
+         */
+        fun stampBootId(rp: RootPid, bootId: String?): RootPid =
+            if (rp.bootId != null || bootId.isNullOrEmpty()) rp else rp.copy(bootId = bootId)
     }
 
     /**
@@ -314,6 +350,42 @@ class RootManager(
         return result.exitCode == 0
     }
 
+    /**
+     * True when [rp] can only belong to the current boot, so signalling its pid/setuptime is safe.
+     *
+     * - Record boot id present: must equal the current host boot id. An unreadable host
+     *   boot id fails closed (false), matching the non-root reaper.
+     * - Legacy record (no boot id): tick counts are boot-relative, so a start time above
+     *   the current uptime proves another boot. An unreadable uptime does not prove
+     *   anything, so the record stays trusted and the start-time match decides — the
+     *   same guard `OrphanReaper` uses for legacy records.
+     */
+    fun isSameBoot(rp: RootPid): Boolean {
+        val recordBootId = rp.bootId
+        if (recordBootId != null) {
+            return bootId() == recordBootId
+        }
+        if (rp.startTime > 0L) {
+            val uptime = uptimeTicks()
+            if (uptime != null && rp.startTime > uptime) return false
+        }
+        return true
+    }
+
+    /**
+     * Stamps [rp] with the host boot id when missing and rewrites [pidFile] in the
+     * 3-field format, so a pidfile left behind by a crash/reboot carries the boot id
+     * even though the `su` shell wrote only "pid startTime". No-op when the record
+     * already has a boot id or the host boot id is unreadable.
+     */
+    fun stampRootPidFile(pidFile: File, rp: RootPid): RootPid {
+        val stamped = stampBootId(rp, bootId())
+        if (stamped.bootId != null && stamped.bootId != rp.bootId) {
+            runCatching { pidFile.writeText(formatRootPidFile(stamped)) }
+        }
+        return stamped
+    }
+
     /** Polls pidFile until parseRootPidFile succeeds or timeoutMs (default 2000) elapses. No su. */
     fun awaitRootPid(pidFile: File, timeoutMs: Long = 2_000, pollMs: Long = 25): RootPid? {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -322,7 +394,9 @@ class RootManager(
                 val text = runCatching { pidFile.readText() }.getOrNull()
                 if (text != null) {
                     val rootPid = parseRootPidFile(text)
-                    if (rootPid != null) return rootPid
+                    // The su shell writes only "pid startTime"; stamp the host boot id
+                    // here, at the single capture point, and persist it for the reaper.
+                    if (rootPid != null) return stampRootPidFile(pidFile, rootPid)
                 }
             }
             val now = System.currentTimeMillis()
@@ -339,10 +413,17 @@ class RootManager(
         return null
     }
 
-    /** `su -c "kill -0 <pid> 2>/dev/null && cut -d' ' -f22 /proc/<pid>/stat"` AND the start time still matches. */
+    /**
+     * `su -c "kill -0 <pid> 2>/dev/null && cut -d' ' -f22 /proc/<pid>/stat"` AND the start time still matches.
+     *
+     * A record from another boot (or with a non-null boot id while the host boot id is
+     * unreadable) is never reported alive, so callers do not signal an unrelated process
+     * that reused the pid after a reboot. The boot check runs before any `su` call.
+     */
     fun isRootPidAlive(rp: RootPid): Boolean {
         if (!canUseRoot()) return false
         if (rp.pid <= 1) return false
+        if (!isSameBoot(rp)) return false
         val suPath = findSuBinary() ?: return false
 
         val checkCmd = "kill -0 ${rp.pid} 2>/dev/null && cut -d' ' -f22 /proc/${rp.pid}/stat"

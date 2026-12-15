@@ -119,6 +119,27 @@ collapsed state is persisted under `leocode.pythonProjectCollapsed` and shows a 
 ("runtime ready · .venv ready"), freeing the screen for the runtime cards below. See
 [`docs/agent-briefs/reports/runtimes-collapse.md`](docs/agent-briefs/reports/runtimes-collapse.md).
 
+### Node / PHP / Java runtimes (2026-12-15)
+
+Post-0.1 languages added through the Task 30 `LanguageProvider` interface (D-019): Node.js 26.15.0
+(+npm), PHP 8.5.13 and OpenJDK 21.0.13.1 ship as signed runtime packages built from Termux aarch64
+debs (`scripts/build-runtime-package.py`; design in
+[`docs/reports/runtimes-packaging.md`](docs/reports/runtimes-packaging.md)), published to the
+`runtimes-v1` GitHub prerelease (`scripts/publish-runtimes.py`) and installed in-app through the
+existing signed-manifest installer, generalized to per-runtime prefixes under `files/runtimes/<id>`
+(Python keeps `usr/`). Host providers give run + REPL (`php -a`, `node`, `jshell`; Java via
+single-file source mode), the web Runtimes view installs all three, and run hints/traceback parsing
+cover Node, PHP and Java. Device-verified on D2 (POCO F1, `0.1.0-rc16`): in-app install of PHP,
+Java and Node succeeded and all three execute as the app UID (`node-ok 3`, `npm 12.2.3`,
+`php-ok 3`, `java-ok 3`) — evidence
+[`docs/device-reports/20261215-runtimes-poco.txt`](docs/device-reports/20261215-runtimes-poco.txt).
+A device-only shebang defect (`#!/usr/bin/env` → `#!/system/bin/env`) was caught by the Poco proof
+and fixed before publishing. Still pending: D1 (API 28) multi-runtime pass; Task 24's signed
+Python-runtime GitHub release remains owner-pending (M-3) and is unrelated to these packages.
+Gates on this tree: Android 617 unit tests (0 failures, 1 skipped) + `lintDebug` + `assembleDebug`;
+web typecheck/lint clean, full suite green after fixing two pre-existing dirty-tree test breaks
+(`gitStore.test.ts` mock signatures, `CompatibilityView` template seeds vs the H-1 skip behaviour).
+
 ### Review fixes (Phase B/C analysis, 2026-11-14)
 
 The read-only review produced 105 findings. The crash/data-loss/contract/concurrency batches and the
@@ -352,7 +373,7 @@ Raw report: [`docs/device-reports/20261111-141335-device.txt`](docs/device-repor
 
 ### Deferred
 - [~] Track C1 userspace rebuild (termux-packages fork)
-- [~] Node.js (npm, Vite, preview), Java, PHP — after 0.1, added as language providers (D-017) only once Python meets plan §9.1
+- [x] Node.js (npm), Java, PHP runtimes — added 2026-12-15 as language providers (D-019; device-verified on D2). Vite/dev-server support inside Node projects and local web preview (D-010) remain deferred
 - [~] Local web preview (D-010) — post-Node
 - [~] Degraded WebView mode — policy only, built if a device needs it
 - [~] Termux GPL terminal view — only if the app goes GPL

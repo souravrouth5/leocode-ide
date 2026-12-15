@@ -144,3 +144,102 @@ describe("MockBridge parity (W-36)", () => {
     ).rejects.toMatchObject({ code: "E_ROOT_DENIED" })
   })
 })
+
+describe("MockBridge bundled runtimes and languages", () => {
+  it("catalogues python, node, php and java runtimes from the installed map", async () => {
+    const bridge = new MockBridge()
+
+    const before = await bridge.catalogRuntimes()
+    expect(before.map((entry) => entry.id)).toEqual(["python", "node", "php", "java"])
+    expect(before.find((entry) => entry.id === "node")).toMatchObject({
+      version: "26.15.0",
+      versionCode: 261500,
+      installed: false,
+      healthy: false,
+      installedVersionCode: null
+    })
+    expect(before.find((entry) => entry.id === "php")).toMatchObject({
+      version: "8.5.13",
+      versionCode: 80513
+    })
+    expect(before.find((entry) => entry.id === "java")).toMatchObject({
+      version: "21.0.13.1",
+      versionCode: 2100131
+    })
+
+    const phases: string[] = []
+    await bridge.installRuntime("node", (progress) => phases.push(progress.phase))
+    expect(phases[0]).toBe("preparing")
+    expect(phases[phases.length - 1]).toBe("done")
+
+    const after = await bridge.catalogRuntimes()
+    expect(after.find((entry) => entry.id === "node")).toMatchObject({
+      installed: true,
+      healthy: true,
+      installedVersionCode: 261500
+    })
+
+    await bridge.uninstallRuntime("node")
+    const removed = await bridge.catalogRuntimes()
+    expect(removed.find((entry) => entry.id === "node")?.installed).toBe(false)
+    await expect(bridge.uninstallRuntime("node")).rejects.toMatchObject({ code: "E_NOT_FOUND" })
+  })
+
+  it("lists node/php/java language descriptors matching the host providers", async () => {
+    const bridge = new MockBridge()
+    const { languages = [] } = await bridge.languageList()
+
+    expect(languages.find((lang) => lang.id === "node")).toMatchObject({
+      displayName: "Node.js",
+      extensions: ["js", "mjs", "cjs"],
+      runtimeId: "node",
+      supportsRepl: true,
+      trustTriggers: ["script"],
+      templateFiles: ["main.js", "package.json", "README.md", ".gitignore"],
+      requiresRuntime: true
+    })
+    expect(languages.find((lang) => lang.id === "php")).toMatchObject({
+      displayName: "PHP",
+      extensions: ["php"],
+      runtimeId: "php",
+      supportsRepl: true,
+      trustTriggers: ["script"],
+      templateFiles: ["index.php", "README.md", ".gitignore"],
+      requiresRuntime: true
+    })
+    expect(languages.find((lang) => lang.id === "java")).toMatchObject({
+      displayName: "Java",
+      extensions: ["java"],
+      runtimeId: "java",
+      supportsRepl: true,
+      trustTriggers: ["script"],
+      templateFiles: ["Main.java", "README.md", ".gitignore"],
+      requiresRuntime: true
+    })
+  })
+
+  it("plans node/php/java runs with absolute runtime executables and env", async () => {
+    const bridge = new MockBridge()
+
+    const node = await bridge.languagePlan({ file: "main.js" })
+    expect(node.argv).toEqual(["/data/data/dev.leocode/files/runtimes/node/bin/node", "main.js"])
+    expect(node.env?.LD_LIBRARY_PATH).toBe("/data/data/dev.leocode/files/runtimes/node/lib")
+    expect(node.env?.PATH).toContain("/data/data/dev.leocode/files/runtimes/node/bin")
+
+    const php = await bridge.languagePlan({ file: "index.php" })
+    expect(php.argv).toEqual(["/data/data/dev.leocode/files/runtimes/php/bin/php", "index.php"])
+    expect(php.env?.PHPRC).toBe("/data/data/dev.leocode/files/runtimes/php/etc/php")
+    expect(php.env?.LD_LIBRARY_PATH).toBe("/data/data/dev.leocode/files/runtimes/php/lib")
+
+    const java = await bridge.languagePlan({ file: "Main.java" })
+    expect(java.argv).toEqual([
+      "/data/data/dev.leocode/files/runtimes/java/lib/jvm/bin/java",
+      "Main.java"
+    ])
+    expect(java.env?.LD_LIBRARY_PATH).toContain("/data/data/dev.leocode/files/runtimes/java/lib")
+    expect(java.env?.LD_LIBRARY_PATH).toContain(
+      "/data/data/dev.leocode/files/runtimes/java/lib/jvm/lib"
+    )
+    expect(java.env?.JAVA_HOME).toBe("/data/data/dev.leocode/files/runtimes/java/lib/jvm")
+  })
+})

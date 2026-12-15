@@ -25,7 +25,37 @@ if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
   exit 1
 fi
 
-cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+# Host tag for the NDK prebuilt tree (L-10). Mirrors host_tag() in
+# runtime-packaging/build_android_wheel.py:98-107 so macOS/Windows hosts find
+# their prebuilt clang instead of the hardcoded linux-x86_64 path. Keep the
+# two in sync; the shell copy exists because this script must not shell out
+# to (or import) Python just to locate the compiler.
+host_tag() {
+  local system machine
+  system="$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+  machine="$(uname -m 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+  case "$system" in
+    linux)
+      case "$machine" in
+        x86_64|amd64) printf '%s' "linux-x86_64" ;;
+        aarch64|arm64) printf '%s' "linux-arm64" ;;
+        *) echo "error: unsupported build host: $system/$machine" >&2; return 1 ;;
+      esac ;;
+    darwin)
+      case "$machine" in
+        arm64|aarch64) printf '%s' "darwin-arm64" ;;
+        *) printf '%s' "darwin-x86_64" ;;
+      esac ;;
+    mingw*|msys*|cygwin*|windows*)
+      printf '%s' "windows-x86_64" ;;
+    *)
+      echo "error: unsupported build host: $system/$machine" >&2; return 1 ;;
+  esac
+}
+host="$(host_tag)" || exit 1
+prebuilt="$ndk/toolchains/llvm/prebuilt/$host"
+
+cc="$prebuilt/bin/aarch64-linux-android28-clang"
 if [ ! -x "$cc" ]; then
   echo "error: $cc not found (NDK $ndk)" >&2
   exit 1
@@ -46,7 +76,7 @@ built="$tmp/python3-launcher"
   -Wl,--no-undefined \
   "$src" -ldl \
   -o "$built"
-"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all "$built"
+"$prebuilt/bin/llvm-strip" --strip-all "$built"
 
 if [ "$check" = 1 ]; then
   if ! cmp -s "$built" "$out"; then

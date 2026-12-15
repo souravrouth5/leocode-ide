@@ -167,32 +167,35 @@ export function createGitStore(deps: GitDeps): GitStore {
       op: "fetch" | "pull" | "push",
       request: { remote?: string | null; branch?: string | null }
     ): Promise<void> => {
-      if (get().remotes.length === 0) await get().loadRemotes()
-      const remoteName = request.remote ?? get().currentRemote
-      const remote = get().remotes.find((item) => item.name === remoteName)
-      // A passphrase-protected key is only used for this request; the passphrase
-      // is never written to the store or the host.
-      let auth: GitAuth | null = null
-      if (remote?.authKind === "ssh" && remote.keyId) {
-        const key = get().sshKeys.find((item) => item.id === remote.keyId)
-        if (key?.hasPassphrase) {
-          const passphrase = await dialogs.getState().prompt({
-            title: "SSH key passphrase",
-            label: `Passphrase for ${key.label}`,
-            placeholder: "Unlocks the key for this operation only",
-            secret: true,
-            trim: false,
-            confirmLabel: "Use key"
-          })
-          if (passphrase === null) return
-          auth = { kind: "ssh", keyId: remote.keyId, passphrase }
-        }
-      }
-
+      // Claim the operation synchronously, before any await (loadRemotes, the
+      // passphrase prompt): a second tap during those awaits used to slip
+      // past `busy`, overwrite `opId`, and orphan the first op (M-14).
+      if (get().busy) return
       const opId = nextOpId()
       set({ busy: true, opId, progress: null })
       const events = stream()
       try {
+        if (get().remotes.length === 0) await get().loadRemotes()
+        const remoteName = request.remote ?? get().currentRemote
+        const remote = get().remotes.find((item) => item.name === remoteName)
+        // A passphrase-protected key is only used for this request; the passphrase
+        // is never written to the store or the host.
+        let auth: GitAuth | null = null
+        if (remote?.authKind === "ssh" && remote.keyId) {
+          const key = get().sshKeys.find((item) => item.id === remote.keyId)
+          if (key?.hasPassphrase) {
+            const passphrase = await dialogs.getState().prompt({
+              title: "SSH key passphrase",
+              label: `Passphrase for ${key.label}`,
+              placeholder: "Unlocks the key for this operation only",
+              secret: true,
+              trim: false,
+              confirmLabel: "Use key"
+            })
+            if (passphrase === null) return
+            auth = { kind: "ssh", keyId: remote.keyId, passphrase }
+          }
+        }
         const reply =
           op === "fetch"
             ? await bridge.gitFetch({ path: ROOT, opId, auth, ...request }, events)
@@ -298,6 +301,10 @@ export function createGitStore(deps: GitDeps): GitStore {
           notify("Stage a file before committing", "warning")
           return false
         }
+        // In-flight guard, claimed synchronously: a double-tap used to fire
+        // duplicate git.commit calls (M-14).
+        if (get().busy) return false
+        set({ busy: true })
         const user = settings.getState().settings
         try {
           const result = await bridge.gitCommit({
@@ -312,6 +319,8 @@ export function createGitStore(deps: GitDeps): GitStore {
         } catch (error) {
           report(error, "Commit")
           return false
+        } finally {
+          set({ busy: false })
         }
       },
 
@@ -550,6 +559,7 @@ export function createGitStore(deps: GitDeps): GitStore {
           notify("A clone needs a URL", "warning")
           return false
         }
+        if (get().busy) return false
         const opId = nextOpId()
         set({ busy: true, opId, progress: null })
         const events = stream()

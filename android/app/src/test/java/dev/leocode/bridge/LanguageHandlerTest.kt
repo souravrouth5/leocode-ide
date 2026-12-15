@@ -93,6 +93,72 @@ class LanguageHandlerTest {
     }
 
     @Test
+    fun `language plan maps a malformed payload to E_BAD_ENVELOPE`() {
+        // L-4: decode via decodePayload, like every other handler, so a
+        // schema failure is a typed E_BAD_ENVELOPE instead of a raw
+        // SerializationException surfacing as E_INTERNAL.
+        val root = temp.newFolder("files")
+        val workspace = Workspace(root)
+        val jail = PathJail(workspace.workspacesRoot)
+        val handler = LanguageHandler(registry = LanguageRegistry(listOf(FakeProvider())), activeRoot = { workspace.root }, jail = jail, json = json)
+
+        try {
+            // `file` must be a string; a number is a malformed envelope.
+            handler.handle("language.plan", buildJsonObject { put("file", 42) })
+            fail("expected BridgeException(E_BAD_ENVELOPE)")
+        } catch (e: BridgeException) {
+            assertEquals(ErrorCode.E_BAD_ENVELOPE, e.errorCode)
+        }
+    }
+
+    @Test
+    fun `language plan maps an out-of-jail project to E_PATH_OUTSIDE_ROOT`() {
+        // L-4: an absolute project outside the jail throws SecurityException
+        // in PathJail; the handler must map it like the other handlers.
+        val root = temp.newFolder("files")
+        val workspace = Workspace(root)
+        val outside = temp.newFolder("outside")
+        val jail = PathJail(workspace.workspacesRoot)
+        val handler = LanguageHandler(registry = LanguageRegistry(listOf(FakeProvider())), activeRoot = { workspace.root }, jail = jail, json = json)
+
+        try {
+            handler.handle(
+                "language.plan",
+                buildJsonObject {
+                    put("file", "script.test")
+                    put("project", outside.absolutePath)
+                }
+            )
+            fail("expected BridgeException(E_PATH_OUTSIDE_ROOT)")
+        } catch (e: BridgeException) {
+            assertEquals(ErrorCode.E_PATH_OUTSIDE_ROOT, e.errorCode)
+        }
+    }
+
+    @Test
+    fun `language plan resolves a relative project against the active root`() {
+        // L-4: a relative project belongs to the active workspace, not the
+        // jail's default root (workspacesRoot).
+        val filesRoot = temp.newFolder("files")
+        val workspace = Workspace(filesRoot)
+        val active = temp.newFolder("active")
+        val project = File(active, "proj").apply { mkdirs() }
+        val jail = PathJail(workspaceRoot = temp.root)
+        val handler = LanguageHandler(registry = LanguageRegistry(listOf(FakeProvider())), activeRoot = { active }, jail = jail, json = json)
+
+        val result = handler.handle(
+            "language.plan",
+            buildJsonObject {
+                put("file", "script.test")
+                put("project", "proj")
+            }
+        )
+        val reply = json.decodeFromJsonElement(LanguagePlanReply.serializer(), result)
+
+        assertEquals(project.canonicalPath, reply.cwd)
+    }
+
+    @Test
     fun `language plan throws E_UNSUPPORTED for unregistered extension`() {
         val root = temp.newFolder("files")
         val workspace = Workspace(root)

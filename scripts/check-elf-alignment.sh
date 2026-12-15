@@ -267,7 +267,11 @@ check_apk() {
 collect_elfs() {
   local path="$1"
   if [ -d "$path" ]; then
-    find "$path" -name '*.so' -type f | sort
+    # Directory mode: only check files that are actually ELF, whatever their
+    # name (the python launcher is extensionless and was silently skipped).
+    while IFS= read -r -d '' f; do
+      if is_elf "$f"; then printf '%s\n' "$f"; fi
+    done < <(find "$path" -type f -print0 | sort -z)
   else
     printf '%s\n' "$path"
   fi

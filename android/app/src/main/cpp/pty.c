@@ -328,6 +328,8 @@ JNIEXPORT jint JNICALL
 Java_dev_leocode_core_NativePty_waitFor(JNIEnv *env, jobject thiz, jint pid) {
     (void) env;
     (void) thiz;
+    // waitpid(-1) would reap any child; the host only ever waits a session pid.
+    if (pid <= 0) return -1;
     int status = 0;
     pid_t r;
     do {

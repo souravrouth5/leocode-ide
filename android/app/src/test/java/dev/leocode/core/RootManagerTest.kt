@@ -496,9 +496,25 @@ class RootManagerTest {
 
     @Test
     fun `parseRootPidFile parses valid text and rejects invalid`() {
+        // Legacy 2-field line: bootId stays null.
         assertEquals(RootManager.RootPid(1234, 56789L), RootManager.parseRootPidFile("1234 56789"))
         assertEquals(RootManager.RootPid(1234, 56789L), RootManager.parseRootPidFile("1234 56789\n"))
         assertEquals(RootManager.RootPid(1234, 56789L), RootManager.parseRootPidFile("  1234   56789  \r\n"))
+        assertNull(RootManager.parseRootPidFile("1234 56789").let { it?.bootId })
+
+        // Current 3-field line: "<pid> <startTime> <bootId>".
+        assertEquals(
+            RootManager.RootPid(1234, 56789L, "boot-abc"),
+            RootManager.parseRootPidFile("1234 56789 boot-abc")
+        )
+        assertEquals(
+            RootManager.RootPid(1234, 56789L, "boot-abc"),
+            RootManager.parseRootPidFile("1234 56789 boot-abc\n")
+        )
+        assertEquals(
+            RootManager.RootPid(1234, 56789L, "c6e7a3d6-55fe-406e-b11a-bbdca9b13788"),
+            RootManager.parseRootPidFile("  1234   56789   c6e7a3d6-55fe-406e-b11a-bbdca9b13788  \r\n")
+        )
 
         assertNull(RootManager.parseRootPidFile(""))
         assertNull(RootManager.parseRootPidFile("   "))
@@ -508,8 +524,135 @@ class RootManagerTest {
         assertNull(RootManager.parseRootPidFile("0 56789"))
         assertNull(RootManager.parseRootPidFile("1 56789"))
         assertNull(RootManager.parseRootPidFile("-5 56789"))
-        assertNull(RootManager.parseRootPidFile("1234 56789 extra"))
+        assertNull(RootManager.parseRootPidFile("1234 56789 extra more"))
+        assertNull(RootManager.parseRootPidFile("1234 56789 -"))
         assertNull(RootManager.parseRootPidFile("1234 -56789"))
+        assertNull(RootManager.parseRootPidFile("1234 -56789 boot-abc"))
+
+        // formatRootPidFile round-trips through parseRootPidFile.
+        val withBoot = RootManager.RootPid(1234, 56789L, "boot-abc")
+        assertEquals("1234 56789 boot-abc\n", RootManager.formatRootPidFile(withBoot))
+        assertEquals(withBoot, RootManager.parseRootPidFile(RootManager.formatRootPidFile(withBoot)))
+        val legacy = RootManager.RootPid(1234, 56789L)
+        assertEquals("1234 56789\n", RootManager.formatRootPidFile(legacy))
+        assertEquals(legacy, RootManager.parseRootPidFile(RootManager.formatRootPidFile(legacy)))
+    }
+
+    @Test
+    fun `stampBootId stamps only a missing boot id`() {
+        val legacy = RootManager.RootPid(1234, 56789L)
+        assertEquals(
+            RootManager.RootPid(1234, 56789L, "boot-host"),
+            RootManager.stampBootId(legacy, "boot-host")
+        )
+        // Unreadable host boot id: record stays legacy (guarded by the uptime check).
+        assertEquals(legacy, RootManager.stampBootId(legacy, null))
+        assertEquals(legacy, RootManager.stampBootId(legacy, ""))
+        // An existing boot id is never overwritten.
+        val stamped = RootManager.RootPid(1234, 56789L, "boot-record")
+        assertEquals(stamped, RootManager.stampBootId(stamped, "boot-host"))
+    }
+
+    @Test
+    fun `isSameBoot matches boot id and fails closed when host boot id unreadable`() {
+        fun manager(boot: String?, uptime: Long?) = RootManager(
+            prefs = FakeRootPrefs(enabled = true),
+            shellRunner = FakeShellRunner(),
+            pathCandidates = emptyList(),
+            pathEnv = "",
+            bootId = { boot },
+            uptimeTicks = { uptime }
+        )
+
+        assertTrue(manager("boot-a", 1_000L).isSameBoot(RootManager.RootPid(42, 10L, "boot-a")))
+        assertFalse(manager("boot-b", 1_000L).isSameBoot(RootManager.RootPid(42, 10L, "boot-a")))
+        // Unreadable host boot id fails closed for a non-null record boot id.
+        assertFalse(manager(null, 1_000L).isSameBoot(RootManager.RootPid(42, 10L, "boot-a")))
+    }
+
+    @Test
+    fun `isSameBoot legacy record uses uptime check`() {
+        fun manager(uptime: Long?) = RootManager(
+            prefs = FakeRootPrefs(enabled = true),
+            shellRunner = FakeShellRunner(),
+            pathCandidates = emptyList(),
+            pathEnv = "",
+            bootId = { "boot-a" },
+            uptimeTicks = { uptime }
+        )
+
+        // Start above uptime proves another boot.
+        assertFalse(manager(4_000L).isSameBoot(RootManager.RootPid(42, 5_000L)))
+        // Start within this boot stays trusted.
+        assertTrue(manager(4_000L).isSameBoot(RootManager.RootPid(42, 3_999L)))
+        assertTrue(manager(4_000L).isSameBoot(RootManager.RootPid(42, 4_000L)))
+        // Unreadable uptime proves nothing: same guard as the non-root reaper.
+        assertTrue(manager(null).isSameBoot(RootManager.RootPid(42, 5_000L)))
+    }
+
+    @Test
+    fun `isRootPidAlive rejects cross-boot and unreadable-host-boot records without su`() {
+        val tempSu = File.createTempFile("fake_su_boot", "").apply { deleteOnExit() }
+        var hostBoot: String? = "boot-current"
+        var hostUptime: Long? = 1_000_000L
+        val runner = object : RootManager.ShellRunner {
+            val commands = mutableListOf<List<String>>()
+            override fun run(command: List<String>, timeoutMs: Long): RootManager.ShellResult {
+                commands.add(command)
+                return RootManager.ShellResult(0, "777", "")
+            }
+        }
+        val manager = RootManager(
+            prefs = FakeRootPrefs(enabled = true),
+            shellRunner = runner,
+            pathCandidates = listOf(tempSu.absolutePath),
+            pathEnv = "",
+            bootId = { hostBoot },
+            uptimeTicks = { hostUptime }
+        )
+        manager.markGranted()
+
+        // Cross-boot record: never alive, and no su call is made.
+        assertFalse(manager.isRootPidAlive(RootManager.RootPid(4242, 777L, "boot-other")))
+        assertTrue("cross-boot record must not reach su", runner.commands.isEmpty())
+
+        // Unreadable host boot id fails closed for a stamped record.
+        hostBoot = null
+        assertFalse(manager.isRootPidAlive(RootManager.RootPid(4242, 777L, "boot-current")))
+        assertTrue("fail-closed record must not reach su", runner.commands.isEmpty())
+        hostBoot = "boot-current"
+
+        // Legacy record from another boot (start above uptime): never alive, no su.
+        hostUptime = 4_000L
+        assertFalse(manager.isRootPidAlive(RootManager.RootPid(4242, 5_000L)))
+        assertTrue("another-boot legacy record must not reach su", runner.commands.isEmpty())
+
+        // Same-boot stamped record is still probed and reported alive.
+        hostUptime = 1_000_000L
+        assertTrue(manager.isRootPidAlive(RootManager.RootPid(4242, 777L, "boot-current")))
+        assertEquals(1, runner.commands.size)
+
+        tempSu.delete()
+    }
+
+    @Test
+    fun `awaitRootPid stamps host boot id and rewrites pidfile in 3-field format`() {
+        val tempPidFile = File.createTempFile("await_pid_boot", ".tmp")
+        tempPidFile.writeText("4321 98765\n")
+
+        val manager = RootManager(
+            prefs = FakeRootPrefs(enabled = true),
+            shellRunner = FakeShellRunner(),
+            pathCandidates = emptyList(),
+            pathEnv = "",
+            bootId = { "boot-host" },
+            uptimeTicks = { 1_000_000L }
+        )
+
+        val found = manager.awaitRootPid(tempPidFile, timeoutMs = 2_000, pollMs = 25)
+        assertEquals(RootManager.RootPid(4321, 98765L, "boot-host"), found)
+        assertEquals("4321 98765 boot-host\n", tempPidFile.readText())
+        tempPidFile.delete()
     }
 
     @Test
@@ -531,7 +674,10 @@ class RootManagerTest {
         writerThread.start()
 
         val found = manager.awaitRootPid(tempPidFile, timeoutMs = 2_000, pollMs = 25)
-        assertEquals(RootManager.RootPid(4321, 98765L), found)
+        // A legacy two-field pid file gains the current boot id in memory (L-06).
+        assertEquals(4321, found?.pid)
+        assertEquals(98765L, found?.startTime)
+        assertTrue("boot id should be filled from the current boot", !found?.bootId.isNullOrEmpty())
         tempPidFile.delete()
 
         // Never appears

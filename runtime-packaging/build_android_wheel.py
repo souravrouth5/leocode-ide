@@ -98,15 +98,30 @@ def host_tag() -> str:
     raise SystemExit(f"unsupported build host: {system}/{machine}")
 
 
+def _header_version_key(path: Path) -> tuple[int, int]:
+    """Sort key for a python3.* header dir: numeric (major, minor).
+
+    Lexicographic name sorting puts python3.14 before python3.9, so the
+    numerically newest headers must be picked by parsed version, not by
+    name (L-11). Directories that do not look like python3.<minor> sort
+    first and fall through to the explicit error below if they win.
+    """
+    match = re.fullmatch(r"python(\d+)\.(\d+)", path.name)
+    if not match:
+        return (0, 0)
+    return (int(match.group(1)), int(match.group(2)))
+
+
 def python_version(prefix: Path) -> tuple[int, int, str]:
     include = prefix / "include"
-    matches = sorted(include.glob("python3.*"), key=lambda p: p.name)
-    if not matches:
+    candidates = sorted(include.glob("python3.*"), key=_header_version_key)
+    if not candidates:
         raise SystemExit(f"no python3.* headers under {include}")
-    match = re.fullmatch(r"python3\.(\d+)", matches[-1].name)
-    if not match:
-        raise SystemExit(f"unexpected header directory: {matches[-1].name}")
-    return 3, int(match.group(1)), matches[-1].name
+    match = candidates[-1]
+    parsed = re.fullmatch(r"python3\.(\d+)", match.name)
+    if not parsed:
+        raise SystemExit(f"unexpected header directory: {match.name}")
+    return 3, int(parsed.group(1)), match.name
 
 
 def compiler(ndk: Path, api: int) -> Path:
