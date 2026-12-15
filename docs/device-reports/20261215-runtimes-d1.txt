@@ -50,3 +50,14 @@ Android job: RootManagerTest.isRootPidAlive failed — fake startTime 56789 tick
 exceeds a fresh CI runner's uptime, tripping the L-06 legacy-boot guard. Test now uses
 100 ticks. Python job: launcher --check picked a non-CI NDK on the runner image; the
 script now pins $NDK_VERSION when set. Both fixed in the follow-up commit.
+
+== Addendum: fresh v0.1.0 release install on D1 (same day) ==
+After the v0.1.0 tag was published from main (release run 49522862392), D1's debug-signed
+install was uninstalled and the signed release APK (leocode-1009.apk, versionCode 1009,
+sha256 cd0d8c8d…) installed fresh. Onboarding walked (3 screens + acknowledgement), then
+Python, Node.js, PHP and Java were each installed in-app from the Runtimes tab — all four
+INSTALLED (screenshots d1-v010-*.png in this dir). Release cold start (am start -W):
+ThisTime 3548 ms, no Uncaught errors in logcat. D2 was updated rc16 -> 0.1.0 with
+`adb install -r -d` (same signer; versionCode 1009 < rc16's 1016 so no in-app offer),
+data and runtimes preserved, Runtimes list verified (d2-v010-runtimes.png in
+20261215-runtimes/).

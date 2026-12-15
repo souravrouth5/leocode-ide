@@ -161,6 +161,22 @@ Task 24 is closed: the `python-runtime` environment secret (`RUNTIME_SIGNING_KEY
 from the offline key and CI run 49518242364 (`e290703`) published the signed
 `python-runtime` prerelease (tarball/manifest/sig/wheel/`SHA256SUMS`, verified anonymously).
 
+### v0.1.0 stable release (2026-12-15)
+
+`feat/dec-12` merged to `main` (merge `3f9d8eb`, PR #4). CI on main is green (run
+49520802518, all jobs incl. signed release). Tag **`v0.1.0`** pushed on the merge commit;
+release run [49522862392](https://github.com/souravrouth5/leocode-ide/actions/runs/49522862392)
+published the stable release (versionCode 1009 — final-release sentinel 9, https://github.com/souravrouth5/leocode-ide/releases/tag/v0.1.0):
+signed R8 APK + `SHA256SUMS` + CycloneDX SBOM + signed `release.json` on the stable channel
+(`releases/latest/download/release.json` verified anonymously). Note the numbering trap:
+local rc16 builds used versionCode 1016 > 1009, so rc16 phones are not offered 0.1.0 in-app
+(`available = versionCode > installed`); both phones were updated manually instead — D2 via
+`adb install -r -d` (data/runtimes preserved, verified) and D1 via uninstall + fresh release
+install (it was debug-signed), after which all four runtimes were reinstalled in-app on D1
+and the release cold start measured 3548 ms (gate 19 stays PARTIAL vs the 2.5 s budget).
+Remaining owner items: M-2 offline key backup, M-4 PAT rotation. Deferred-to-0.2 list
+unchanged.
+
 ### Review fixes (Phase B/C analysis, 2026-11-14)
 
 The read-only review produced 105 findings. The crash/data-loss/contract/concurrency batches and the

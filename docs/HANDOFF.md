@@ -261,8 +261,12 @@ requests: write** (or using a classic PAT with `repo`) and creating the PR, or b
 
 What is left beyond that is owner-side: **M-2** (offline backup of the release keys), **M-3** (signed
 Python runtime release — closed 2026-12-15) and **M-4** (rotate the GitHub PAT),
-then **M-6 `v0.1.0`** (tag on `main`, stable-channel manifest, rc5 → 0.1.0 in-app on both phones,
-`smoke.sh`, Task 29 go/no-go update). `main` already contains the Phase G merge (`feabc30`), so no M-5
+then **M-6 `v0.1.0` — done 2026-12-15:** `feat/dec-12` merged (PR #4, `3f9d8eb`), CI on
+`main` green (49520802518), tag `v0.1.0` published the signed stable release (versionCode
+1009; release run 49522862392). Because local rc16 builds used versionCode 1016 > 1009,
+rc16 phones are not offered 0.1.0 in-app; both phones were updated manually (D2 `-r -d`
+data-preserved; D1 fresh release install + all runtimes reinstalled in-app, cold start
+3548 ms). Only M-2/M-4 (physical owner actions) remain from that list. `main` already contains the Phase G merge (`feabc30`), so no M-5
 merge is pending — but no green CI run is claimed for the release commit, so get one before tagging
 (the green run 48976052319 is on `feat/dec-12`, not on the merged `main`/release commit). A later
 dispatch at `e290703` (run 49518242364) is also fully green, including the signed Python
@@ -276,8 +280,9 @@ in-app and executed on D2 with the locally built signed `0.1.0-rc16` APK
 (`dist/release/leocode-1016.apk`); evidence:
 [`docs/device-reports/20261215-runtimes-poco.txt`](device-reports/20261215-runtimes-poco.txt),
 packaging design: [`docs/reports/runtimes-packaging.md`](reports/runtimes-packaging.md).
-**D1 pass done the same day** (debug build of the same tree, in-place over the previous debug
-install): Python/Node/PHP/Java all installed in-app and executed, including in the terminal;
+**D1 pass done the same day** (first on the debug build in-place, then on a fresh
+`v0.1.0` release install with all runtimes reinstalled in-app): Python/Node/PHP/Java all
+installed in-app and executed, including in the terminal;
 instrumented suite re-run green (9/9). Two D1-only defects were found and fixed: a coinstalled
 Termux (0700, other UID) breaks Node via OpenSSL's compiled-in config path — fixed with
 `OPENSSL_CONF=/dev/null` in the terminal/provider/manifest envs — and CPython's
