@@ -66,6 +66,7 @@ if [ ! -x "$cc" ]; then
   echo "error: $cc not found (NDK $ndk)" >&2
   exit 1
 fi
+echo "launcher build: NDK=$ndk cc=$cc" >&2
 
 check=0
 if [ "${1:-}" = "--check" ]; then
@@ -77,8 +78,12 @@ trap 'rm -rf "$tmp"' EXIT
 built="$tmp/python3-launcher"
 
 # No libpython at build time: the symbol is resolved with dlsym at runtime.
+# -ffile-prefix-map + --build-id=none keep the output byte-identical across
+# checkout paths (the --check compares bytes against the committed asset).
 "$cc" -O2 -fPIE -pie -Wall -Wextra \
+  -ffile-prefix-map="$root=." \
   -Wl,-z,max-page-size=16384 \
+  -Wl,--build-id=none \
   -Wl,--no-undefined \
   "$src" -ldl \
   -o "$built"
