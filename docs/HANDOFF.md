@@ -260,11 +260,13 @@ requests: write** (or using a classic PAT with `repo`) and creating the PR, or b
 <https://github.com/souravrouth5/leocode-ide/compare/main...feat/dec-12?expand=1> in a browser.
 
 What is left beyond that is owner-side: **M-2** (offline backup of the release keys), **M-3** (signed
-Python runtime release — Task 24 stays `[-]` until it lands) and **M-4** (rotate the GitHub PAT),
+Python runtime release — closed 2026-12-15) and **M-4** (rotate the GitHub PAT),
 then **M-6 `v0.1.0`** (tag on `main`, stable-channel manifest, rc5 → 0.1.0 in-app on both phones,
 `smoke.sh`, Task 29 go/no-go update). `main` already contains the Phase G merge (`feabc30`), so no M-5
 merge is pending — but no green CI run is claimed for the release commit, so get one before tagging
-(the green run 48976052319 is on `feat/dec-12`, not on the merged `main`/release commit).
+(the green run 48976052319 is on `feat/dec-12`, not on the merged `main`/release commit). A later
+dispatch at `e290703` (run 49518242364) is also fully green, including the signed Python
+runtime publish.
 
 **Multi-runtime addition (2026-12-15, committed as `f9ad98b` plus follow-up fixes):** Node.js
 26.15.0, PHP 8.5.13 and OpenJDK 21.0.13.1 were added as `LanguageProvider`s (D-019) with signed
@@ -282,9 +284,10 @@ Termux (0700, other UID) breaks Node via OpenSSL's compiled-in config path — f
 `libsqlite3.so` shadows Termux's in a combined `LD_LIBRARY_PATH` — fixed by ordering runtime
 lib dirs before `usr/lib`. Evidence:
 [`docs/device-reports/20261215-runtimes-d1.txt`](device-reports/20261215-runtimes-d1.txt).
-M-3: the `python-runtime` environment already existed and `RUNTIME_SIGNING_KEY` has now been
-set from the local offline key; the signed publish lands with the CI run dispatched for the
-follow-up commit. M-2/M-4/M-6 above are unchanged. Pre-existing dirty-tree test breaks were
+M-3 is done: the `python-runtime` environment already existed, `RUNTIME_SIGNING_KEY` was set
+from the local offline key, and CI run 49518242364 (`e290703`, fully green) published the
+signed `python-runtime` prerelease (tarball/manifest/sig/wheel/`SHA256SUMS`; anonymous
+download verified) — Task 24 closed. M-2/M-4/M-6 above are unchanged. Pre-existing dirty-tree test breaks were
 repaired along the way (`GitEngineTest.ChannelLine`, `RootManagerTest` boot-id/uptime
 expectations, `gitStore.test.ts` mocks, `CompatibilityView` template seeds) plus a load-flaky
 `TrustStoreTest` join timeout and an NDK pin in `build-python-launcher.sh` for CI determinism.
