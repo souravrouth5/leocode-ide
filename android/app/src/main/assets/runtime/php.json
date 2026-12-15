@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "id": "php",
+  "version": "8.5.13",
+  "versionCode": 80513,
+  "abi": [
+    "arm64-v8a"
+  ],
+  "minAndroid": 28,
+  "artifact": {
+    "url": "https://github.com/souravrouth5/leocode-ide/releases/download/runtimes-v1/php-8.5.13-android-arm64.tar.gz",
+    "sha256": "7453708da9f9986e7230ee7f5fbca1942d7fbea37505d8f546a3426e43dcfacf",
+    "size": 52870482
+  },
+  "install": {
+    "layout": "prefix",
+    "prefix": "",
+    "strip": 0,
+    "installedSize": 191230175,
+    "executables": [
+      "bin/php"
+    ]
+  },
+  "env": {
+    "PATH": "{{prefix}}/bin:/system/bin:/system/xbin",
+    "TMPDIR": "{{tmp}}",
+    "LD_LIBRARY_PATH": "{{prefix}}/lib",
+    "SSL_CERT_FILE": "{{prefix}}/etc/tls/cert.pem",
+    "PHPRC": "{{prefix}}/etc/php",
+    "OPENSSL_CONF": "/dev/null"
+  },
+  "healthCheck": {
+    "argv": [
+      "bin/php",
+      "--version"
+    ],
+    "timeoutMs": 30000
+  },
+  "limitations": [
+    "Termux binaries carry RUNPATH=/data/data/com.termux/files/usr/lib; libraries resolve via LD_LIBRARY_PATH from the manifest env",
+    "phpize/php-config embed the Termux build prefix and are not usable on device as-is; PHP extensions are compiled in statically",
+    "openssl.cafile left unset in php.ini; SSL_CERT_FILE from the manifest env points at etc/tls/cert.pem",
+    "include/ headers are pruned at install time by SafeExtractor"
+  ]
+}

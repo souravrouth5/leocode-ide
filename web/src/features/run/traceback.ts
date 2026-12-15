@@ -1,5 +1,6 @@
 /**
- * Traceback parsing and plain-language error summarisation for Python runs (Task 31).
+ * Traceback parsing and plain-language error summarisation for Python runs (Task 31),
+ * extended to Node.js, Java and PHP run output with the same frame/summary shapes.
  */
 
 export interface TracebackFrame {
@@ -57,6 +58,31 @@ function canonicalizeAndroidAppPath(path: string): string {
 }
 
 /**
+ * Resolve `.` and `..` segments lexically (no filesystem access). Returns null
+ * when a `..` would climb above the starting directory: for an absolute path
+ * that means escaping the filesystem root, for a relative path it means
+ * escaping the directory the path is relative to (the workspace root).
+ */
+function normalizePathSegments(path: string): string | null {
+  const absolute = path.startsWith("/")
+  const out: string[] = []
+  for (const seg of path.split("/")) {
+    if (seg === "" || seg === ".") continue
+    if (seg === "..") {
+      if (out.length === 0) {
+        if (absolute) continue
+        return null
+      }
+      out.pop()
+      continue
+    }
+    out.push(seg)
+  }
+  const joined = out.join("/")
+  return absolute ? `/${joined}` : joined
+}
+
+/**
  * Determine whether a file path points to a file inside the workspace root.
  * Excludes system libraries, runtime internals (/system/, /data/.../usr/lib/python...),
  * and external or escaping paths.
@@ -73,48 +99,32 @@ export function isInsideWorkspace(filePath: string, workspaceRoot?: string): boo
   if (clean.startsWith("/proc/") || clean.startsWith("/dev/")) return false
   if (clean.includes("/usr/lib/python") || clean.includes("/lib/python")) return false
 
-  // Paths with escaping dots (e.g. "../foo.py")
-  const normalized = clean.replace(/\\/g, "/")
-  const segments = normalized.split("/").filter(Boolean)
-  let depth = 0
-  for (const seg of segments) {
-    if (seg === "..") {
-      depth--
-      if (depth < 0) return false
-    } else if (seg !== ".") {
-      depth++
-    }
-  }
+  // Resolve `.`/`..` before any prefix test: a raw prefix test on an
+  // unnormalized path lets `${root}/../secret.py` (or `sub/../../evil.py`)
+  // pass as inside the workspace (M-10).
+  const raw = clean.replace(/\\/g, "/")
+  const normalized = normalizePathSegments(raw)
+  if (normalized === null || normalized === "") return false
 
   if (workspaceRoot) {
-    const canonPath = canonicalizeAndroidAppPath(normalized)
     const canonRoot = canonicalizeAndroidAppPath(
-      workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "")
+      normalizePathSegments(
+        canonicalizeAndroidAppPath(workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, ""))
+      ) ?? ""
     )
-    if (normalized.startsWith("/")) {
+    if (raw.startsWith("/")) {
+      const canonPath = canonicalizeAndroidAppPath(normalized)
       return canonPath === canonRoot || canonPath.startsWith(canonRoot + "/")
     }
-    // Relative path with workspaceRoot provided
-    return !normalized.startsWith("../") && depth >= 0
+    // Relative paths are resolved against the workspace root (normalizePathSegments
+    // already rejected any that climb above it).
+    return true
   }
 
-  // When no workspaceRoot is provided:
-  // Disallow absolute system-like paths
-  if (normalized.startsWith("/")) {
-    if (
-      normalized.startsWith("/data/") ||
-      normalized.startsWith("/usr/") ||
-      normalized.startsWith("/etc/") ||
-      normalized.startsWith("/var/") ||
-      normalized.startsWith("/tmp/")
-    ) {
-      return false
-    }
-    return false
-  }
-
-  // Relative path inside project
-  return !normalized.startsWith("../") && depth >= 0
+  // When no workspaceRoot is provided, every absolute path is outside the
+  // (unknown) workspace; relative paths that stayed inside their base are in.
+  if (raw.startsWith("/")) return false
+  return true
 }
 
 /**
@@ -124,30 +134,87 @@ export function isInsideWorkspace(filePath: string, workspaceRoot?: string): boo
 export function toWorkspacePath(filePath: string, workspaceRoot?: string): string | null {
   if (!isInsideWorkspace(filePath, workspaceRoot)) return null
 
-  const normalized = filePath.replace(/\\/g, "/").trim()
+  const raw = filePath.replace(/\\/g, "/").trim()
+  const normalized = normalizePathSegments(raw)
+  if (normalized === null || normalized === "") return null
   if (workspaceRoot) {
-    const canonPath = canonicalizeAndroidAppPath(normalized)
     const canonRoot = canonicalizeAndroidAppPath(
-      workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "")
+      normalizePathSegments(
+        canonicalizeAndroidAppPath(workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, ""))
+      ) ?? ""
     )
-    if (canonPath === canonRoot) return "."
-    if (canonPath.startsWith(canonRoot + "/")) {
-      return canonPath.slice(canonRoot.length + 1)
+    if (raw.startsWith("/")) {
+      const canonPath = canonicalizeAndroidAppPath(normalized)
+      if (canonPath === canonRoot) return "."
+      if (canonPath.startsWith(canonRoot + "/")) {
+        return canonPath.slice(canonRoot.length + 1)
+      }
+      return null
     }
   }
 
-  if (normalized.startsWith("./")) {
-    return normalized.slice(2)
-  }
   return normalized
 }
 
+/** Bare npm package name for a Node module specifier (`@scope/pkg/sub` → `@scope/pkg`). */
+function npmPackageName(specifier: string): string {
+  const clean = specifier.trim()
+  if (clean.startsWith("@")) {
+    const parts = clean.split("/").filter(Boolean)
+    return parts.length >= 2 ? `@${parts[0]}/${parts[1].split(".")[0]}` : clean
+  }
+  return clean.split("/")[0] || clean
+}
+
 /**
- * Generate a friendly, plain-language explanation for Python errors.
+ * Generate a friendly, plain-language explanation for run errors (Python, Node.js,
+ * Java and PHP). Python cases keep their original wording.
  */
 export function summarizeError(errorType: string, message: string): ErrorSummary {
-  const type = errorType.trim()
+  // Tracebacks print dotted names (`json.decoder.JSONDecodeError`,
+  // `urllib.error.URLError`); summarise by the bare class name (M-11).
+  const trimmed = errorType.trim()
+  const type = trimmed.slice(trimmed.lastIndexOf(".") + 1) || trimmed
   const msg = message.trim()
+
+  // Node prints its missing-module failure as a plain `Error:` whose message is
+  // "Cannot find module '…'"; surface it as a module summary with an npm action.
+  const nodeModule = msg.match(/Cannot find module ['"]([^'"]+)['"]/)
+  if (nodeModule) {
+    const mod = nodeModule[1]
+    const pkg = npmPackageName(mod)
+    const installCommand = `npm install ${pkg}`
+    return {
+      type: type === "ModuleNotFound" ? "ModuleNotFound" : "ModuleNotFoundError",
+      message: msg,
+      title: `Module “${mod}” Not Found`,
+      description: `The Node.js module “${mod}” is not installed. Install it with npm, then run the file again.`,
+      action: {
+        label: installCommand,
+        command: installCommand,
+        module: pkg
+      }
+    }
+  }
+
+  // PHP fatal errors for a missing function arrive as a FatalError whose message
+  // names the undefined function.
+  const undefinedFunction = msg.match(
+    /Call to undefined function\s+([A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/
+  )
+  if (undefinedFunction) {
+    const fn = undefinedFunction[1]
+    const fnName = fn.split("\\").pop() ?? fn
+    return {
+      type:
+        type === "UndefinedFunction" || type === "UndefinedFunctionError"
+          ? type
+          : "FatalError",
+      message: msg,
+      title: `Undefined Function “${fnName}”`,
+      description: `Call to undefined function ${fnName}(): that function is not defined. Check the spelling, or define ${fnName}() before calling it.`
+    }
+  }
 
   switch (type) {
     case "SyntaxError": {
@@ -160,7 +227,8 @@ export function summarizeError(errorType: string, message: string): ErrorSummary
       }
     }
 
-    case "ModuleNotFoundError": {
+    case "ModuleNotFoundError":
+    case "ModuleNotFound": {
       const match = msg.match(/No module named ['"]([^'"]+)['"]/)
       const mod = match ? match[1].split(".")[0] : null
       const installCommand = mod ? `pip install ${mod}` : "pip install <module>"
@@ -234,6 +302,54 @@ export function summarizeError(errorType: string, message: string): ErrorSummary
       }
     }
 
+    case "ReferenceError": {
+      // Node prints `ReferenceError: greet is not defined`; Python's spelling is
+      // `name 'greet' is not defined`.
+      const match =
+        msg.match(/name ['"]([^'"]+)['"] is not defined/) ??
+        msg.match(/([A-Za-z_$][A-Za-z0-9_$]*) is not defined/)
+      const name = match ? match[1] : null
+      return {
+        type,
+        message: msg,
+        title: name ? `Undefined Name “${name}”` : "Reference Error",
+        description: name
+          ? `The variable or function “${name}” is not defined. Check for spelling errors or make sure it is assigned or imported before use.`
+          : "A variable or function was referenced before it was defined."
+      }
+    }
+
+    case "CompileError": {
+      return {
+        type,
+        message: msg,
+        title: "Compile Error",
+        description: msg
+          ? `The Java compiler reported an error: ${msg}`
+          : "The Java compiler reported an error. Check the line indicated in the output."
+      }
+    }
+
+    case "ParseError": {
+      return {
+        type,
+        message: msg,
+        title: "Parse Error",
+        description: msg
+          ? `PHP encountered a parse error (invalid syntax): ${msg} Check for missing semicolons, unclosed quotes or braces, and mismatched brackets.`
+          : "PHP encountered a parse error (invalid syntax). Check for missing semicolons, unclosed quotes or braces, and mismatched brackets."
+      }
+    }
+
+    case "FatalError": {
+      return {
+        type,
+        message: msg,
+        title: "Fatal Error",
+        description: msg || "PHP stopped because of a fatal error during execution."
+      }
+    }
+
     case "ValueError": {
       return {
         type,
@@ -271,7 +387,7 @@ export function summarizeError(errorType: string, message: string): ErrorSummary
     }
 
     default: {
-      const title = type.replace(/([A-Z])/g, " $1").trim()
+      const title = fallbackErrorTitle(type)
       return {
         type,
         message: msg,
@@ -283,10 +399,47 @@ export function summarizeError(errorType: string, message: string): ErrorSummary
 }
 
 const FRAME_REGEX = /^\s*File "([^"]+)", line (\d+)(?:, in (.+))?/
-const ERROR_LINE_REGEX = /^([A-Z][a-zA-Z0-9_]*(?:Error|Exception)): ?(.*)$/
+// Allow dotted exception names (`json.decoder.JSONDecodeError`,
+// `requests.exceptions.ConnectionError`): the module prefix is stripped in
+// summarizeError (M-11).
+const ERROR_LINE_REGEX =
+  /^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*?(?:Error|Exception)): ?(.*)$/
+
+// Node.js frames: `at fn (/path/file.js:line:col)` and bare `at /path/file.js:line:col`.
+// Only .js/.mjs/.cjs files count, so `node:internal/…` frames are dropped.
+const NODE_FRAME_WITH_FN_REGEX =
+  /^\s*at\s+(?:async\s+)?(.+?)\s+\(([^()]+\.(?:js|mjs|cjs)):(\d+):(\d+)\)\s*$/i
+const NODE_FRAME_BARE_REGEX = /^\s*at\s+([^()\s]+\.(?:js|mjs|cjs)):(\d+):(\d+)\s*$/i
+// Java frames: `at com.example.Main.main(Main.java:3)`.
+const JAVA_FRAME_REGEX = /^\s*at\s+([\w.$]+)\(([^()\s]+\.java):(\d+)(?::\d+)?\)/
+// Java compile errors: `Main.java:3: error: ';' expected`.
+const JAVA_COMPILE_REGEX = /^\s*(\S+\.java):(\d+):\s*error:\s*(.*)$/
+// Java uncaught exceptions: `Exception in thread "main" java.lang…Exception: msg`.
+const JAVA_EXCEPTION_REGEX = /^\s*Exception in thread "[^"]*"\s+([\w.$]+)(?::\s*(.*))?$/
+// PHP errors: `PHP Fatal error: … in /path/file.php on line 12` (also the bare
+// `Fatal error:`/`Parse error:` spellings and the `file.php:12` variant).
+const PHP_ERROR_REGEX =
+  /^\s*(?:PHP\s+)?(Fatal error|Parse error):\s*(.*?)\s+in\s+(\S+)\s+(?:on line\s+(\d+)|:(\d+))\s*$/
+// PHP stack lines: `#0 /path/file.php(12): foo()` (`#1 {main}` has no file and is skipped).
+const PHP_STACK_FRAME_REGEX = /^\s*#\d+\s+(\S+\.php)\((\d+)\):\s*(.*)$/
 
 /**
- * Parse Python tracebacks and error messages from run output into structured frames and summary.
+ * "JSONDecodeError" → "JSON Decode Error", "URLError" → "URL Error".
+ * Splits only at lower→upper transitions and before a trailing capital that
+ * starts a new word, so acronym runs stay intact (the old
+ * `replace(/([A-Z])/g, " $1")` turned JSONDecodeError into "J S O N ...").
+ */
+function fallbackErrorTitle(type: string): string {
+  return type
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .trim()
+}
+
+/**
+ * Parse Python, Node.js, Java and PHP tracebacks / error messages from run output
+ * into structured frames and a summary. Python parsing is unchanged; the other
+ * languages add their frame shapes and error lines on top of the same result type.
  */
 export function parseTraceback(
   output: string,
@@ -298,6 +451,17 @@ export function parseTraceback(
 
   if (!output) {
     return { frames, error: null, raw: output }
+  }
+
+  const pushFrame = (file: string, lineNum: number, func: string | undefined, raw: string) => {
+    frames.push({
+      file,
+      line: lineNum,
+      function: func,
+      workspacePath: toWorkspacePath(file, workspaceRoot),
+      isWorkspaceFile: isInsideWorkspace(file, workspaceRoot),
+      raw: raw.trim()
+    })
   }
 
   const lines = output.split(/\r?\n/)
@@ -335,6 +499,57 @@ export function parseTraceback(
         isWorkspaceFile: isWorkspace,
         raw: line.trim()
       })
+    } else {
+      const nodeFn = line.match(NODE_FRAME_WITH_FN_REGEX)
+      const nodeBare = nodeFn ? null : line.match(NODE_FRAME_BARE_REGEX)
+      const javaFrame = nodeFn || nodeBare ? null : line.match(JAVA_FRAME_REGEX)
+      const phpStack = nodeFn || nodeBare || javaFrame ? null : line.match(PHP_STACK_FRAME_REGEX)
+      if (nodeFn) {
+        pushFrame(nodeFn[2], parseInt(nodeFn[3], 10), nodeFn[1].trim() || undefined, line)
+      } else if (nodeBare) {
+        pushFrame(nodeBare[1], parseInt(nodeBare[2], 10), undefined, line)
+      } else if (javaFrame) {
+        pushFrame(javaFrame[2], parseInt(javaFrame[3], 10), javaFrame[1], line)
+      } else if (phpStack) {
+        pushFrame(phpStack[1], parseInt(phpStack[2], 10), phpStack[3]?.trim() || undefined, line)
+      }
+    }
+
+    // Java compile errors carry both a frame location and the error itself.
+    const javaCompile = line.match(JAVA_COMPILE_REGEX)
+    if (javaCompile) {
+      pushFrame(javaCompile[1], parseInt(javaCompile[2], 10), undefined, line)
+      error = summarizeError("CompileError", javaCompile[3])
+      continue
+    }
+
+    // PHP fatal/parse errors carry a frame location and the error itself.
+    const phpError = line.match(PHP_ERROR_REGEX)
+    if (phpError) {
+      const file = phpError[3]
+      const lineNum = parseInt(phpError[4] ?? phpError[5], 10)
+      pushFrame(file, lineNum, undefined, line)
+      const message = phpError[2]
+        .trim()
+        .replace(/^Uncaught\s+(?:Error|Exception):\s*/, "")
+      error = summarizeError(phpError[1] === "Parse error" ? "ParseError" : "FatalError", message)
+      continue
+    }
+
+    // Java uncaught exceptions print their type on the thread banner line; the
+    // `at …(Main.java:3)` frames that follow are picked up above.
+    const javaException = line.match(JAVA_EXCEPTION_REGEX)
+    if (javaException) {
+      error = summarizeError(javaException[1], javaException[2] ?? "")
+      continue
+    }
+
+    if (/Cannot find module ['"]/.test(line)) {
+      error = summarizeError(
+        "ModuleNotFoundError",
+        line.trim().replace(/^Error:\s*/, "")
+      )
+      continue
     }
 
     const errMatch = line.match(ERROR_LINE_REGEX)

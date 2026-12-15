@@ -418,15 +418,20 @@ class MainActivity : ComponentActivity(), SafPort {
     }
 
     override fun onDestroy() {
-        val graph = (application as LeoApp).graphOrThrow()
-        if (graph.onFirstSession === firstSessionCallback) {
-            graph.onFirstSession = null
+        // On the startup-failure path the graph was never built and onCreate
+        // already handed off to RecoveryActivity (M-1). Detach only when a
+        // graph exists; otherwise there is no bridge to detach.
+        val graph = (application as LeoApp).graph
+        if (graph != null) {
+            if (graph.onFirstSession === firstSessionCallback) {
+                graph.onFirstSession = null
+            }
+            // The foreground service owns the PTYs now. Detach this WebView's listeners
+            // instead of killing sessions, so a new Activity can term.attach them.
+            // Terminals survive a configuration recreation; jobs cannot reattach,
+            // so they are cancelled only when the Activity is really finishing (B-09).
+            graph.detachBridge(isFinishing)
         }
-        // The foreground service owns the PTYs now. Detach this WebView's listeners
-        // instead of killing sessions, so a new Activity can term.attach them.
-        // Terminals survive a configuration recreation; jobs cannot reattach,
-        // so they are cancelled only when the Activity is really finishing (B-09).
-        graph.detachBridge(isFinishing)
         val old = webView
         webView = null
         bridge?.detach()

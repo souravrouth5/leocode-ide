@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "id": "node",
+  "version": "26.15.0",
+  "versionCode": 261500,
+  "abi": [
+    "arm64-v8a"
+  ],
+  "minAndroid": 28,
+  "artifact": {
+    "url": "https://github.com/souravrouth5/leocode-ide/releases/download/runtimes-v1/node-26.15.0-android-arm64.tar.gz",
+    "sha256": "4e76a06f68e2ce7183d54e00a44bcee3762d77c4de097aec6b2bec63319ce80f",
+    "size": 44004593
+  },
+  "install": {
+    "layout": "prefix",
+    "prefix": "",
+    "strip": 0,
+    "installedSize": 130046518,
+    "executables": [
+      "bin/node",
+      "bin/npm",
+      "bin/npx"
+    ]
+  },
+  "env": {
+    "PATH": "{{prefix}}/bin:/system/bin:/system/xbin",
+    "TMPDIR": "{{tmp}}",
+    "LD_LIBRARY_PATH": "{{prefix}}/lib",
+    "SSL_CERT_FILE": "{{prefix}}/etc/tls/cert.pem",
+    "NODE_PATH": "{{prefix}}/lib/node_modules",
+    "OPENSSL_CONF": "/dev/null"
+  },
+  "healthCheck": {
+    "argv": [
+      "bin/node",
+      "--version"
+    ],
+    "timeoutMs": 30000
+  },
+  "limitations": [
+    "Termux binaries carry RUNPATH=/data/data/com.termux/files/usr/lib; libraries resolve via LD_LIBRARY_PATH from the manifest env",
+    "Termux split npm into its own package; the npm deb is seeded into the closure so bin/npm works",
+    "native Node addons need Android arm64 (Bionic) builds; glibc/musl binaries do not run",
+    "include/ headers are pruned at install time by SafeExtractor"
+  ]
+}

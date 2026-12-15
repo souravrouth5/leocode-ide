@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { MockBridge } from "../../bridge/mock"
 import { createAppStores } from "../../app/stores"
+import { createLanguageStore } from "../language/languageStore"
+import { runKind } from "./runStore"
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
 
@@ -98,6 +100,57 @@ describe("run store (Task 13)", () => {
     const run = stores.run.getState().run
     expect(run?.running).toBe(false)
     expect(run?.exitCode).toBe(0)
+  })
+
+  it("falls back to extension kinds before languages load", () => {
+    const language = createLanguageStore(new MockBridge())
+    expect(language.getState().loaded).toBe(false)
+
+    expect(runKind("main.js", language)).toBe("node")
+    expect(runKind("main.mjs", language)).toBe("node")
+    expect(runKind("main.cjs", language)).toBe("node")
+    expect(runKind("index.php", language)).toBe("php")
+    expect(runKind("Main.java", language)).toBe("java")
+    expect(runKind("main.py", language)).toBe("python")
+    expect(runKind("notes.txt", language)).toBeNull()
+  })
+
+  it("appends a generic runtime hint when a Node run cannot spawn", async () => {
+    const bridge = new MockBridge()
+    bridge.run = async () => {
+      throw new Error("E_NO_RUNTIME: Node.js is not installed")
+    }
+    const stores = createAppStores(bridge)
+    await stores.language.getState().refresh()
+    stores.editor.setState({
+      docs: [{ path: "main.js", content: "console.log(1)\n", saved: "console.log(1)\n", eol: "\n" }],
+      activePath: "main.js"
+    })
+
+    await stores.run.getState().runFile()
+    await settle()
+
+    expect(stores.run.getState().run?.hint).toContain(
+      "Node.js is not installed on this device yet. Open Runtimes, install it, then run the file again."
+    )
+  })
+
+  it("does not append a runtime hint for an ordinary non-Python script error", async () => {
+    const bridge = new MockBridge()
+    bridge.run = async () => {
+      throw new Error("script blew up")
+    }
+    const stores = createAppStores(bridge)
+    await stores.language.getState().refresh()
+    stores.editor.setState({
+      docs: [{ path: "main.js", content: "console.log(1)\n", saved: "console.log(1)\n", eol: "\n" }],
+      activePath: "main.js"
+    })
+
+    await stores.run.getState().runFile()
+    await settle()
+
+    expect(stores.run.getState().run?.hint).toBe("script blew up")
   })
 
   describe("Task 31: Python run experience, traceback parsing and duration", () => {

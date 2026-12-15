@@ -145,6 +145,10 @@ describe("PythonProjectPanel integration", () => {
 
   it("creates Python project template files on button click", async () => {
     const bridge = new MockBridge()
+    // Template creation never overwrites existing files (H-1), and the mock
+    // workspace seeds main.py/README.md — remove them so creation is exercised.
+    await bridge.remove("main.py")
+    await bridge.remove("README.md")
     const stores = createAppStores(bridge)
 
     render(

@@ -96,6 +96,22 @@ class SshKeyStoreTest {
     }
 
     @Test
+    fun `a blob with an unbounded iteration count is rejected before deriving`() {
+        // L-3: the count comes from the blob header; a tampered blob must be
+        // rejected up front instead of spinning PBKDF2. The check is quick:
+        // sealing uses 120k iterations, so patching the header to a huge
+        // count and expecting an immediate "corrupt" proves the bound fired
+        // before any derivation (deriving 2,000,001+ iterations would crawl).
+        val blob = Crypto.sealWithPassphrase("secret".toByteArray(), "hunter2".toCharArray())
+        val iterations = 2_000_001
+        blob[6] = (iterations ushr 24).toByte()
+        blob[7] = (iterations ushr 16).toByte()
+        blob[8] = (iterations ushr 8).toByte()
+        blob[9] = iterations.toByte()
+        assertFailsWith("corrupt") { Crypto.openWithPassphrase(blob, "hunter2".toCharArray()) }
+    }
+
+    @Test
     fun `metadata file never contains private key material`() {
         val root = root()
         val store = keys(root)

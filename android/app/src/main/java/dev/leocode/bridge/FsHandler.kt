@@ -14,7 +14,6 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.util.UUID
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -147,6 +146,7 @@ class FsHandler(
 
         val visible = (dir.listFiles()?.toList() ?: emptyList())
             .filter { it.name != TRASH_DIR && it.name != SHARED_TRASH_DIR }
+            .filter { !isHiddenScratch(it) }
             .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
 
         return buildJsonArray {
@@ -351,6 +351,22 @@ class FsHandler(
 
     // ------------------------------------------------------------------ helpers
 
+    /**
+     * True when [file] is a save/rename leftover that must not be listed (S-16).
+     * This check never mutates: cleanup belongs to the startup sweeper.
+     *
+     * A leftover is hidden only while the file it belongs to exists. When the
+     * original is gone, this entry is the only copy of the user's content, so it
+     * stays visible (otherwise a crash during a first save would strand it).
+     */
+    private fun isHiddenScratch(file: File): Boolean {
+        val targetName = AtomicWriter.tempTargetName(file.name)
+            ?: AtomicWriter.renameAsideTargetName(file.name)
+            ?: return false
+        val parent = file.parentFile ?: return true
+        return File(parent, targetName).exists()
+    }
+
     /** Roots that must never be renamed or deleted. Both trash dirs are included. */
     private fun protectedRoots(): Set<File> = buildSet {
         add(workspace.workspacesRoot.canonicalFile)
@@ -479,7 +495,7 @@ class FsHandler(
      */
     private fun renameViaTemp(from: File, to: File): Boolean {
         val parent = from.parentFile ?: return false
-        val aside = File(parent, ".${from.name}.${UUID.randomUUID()}.rename")
+        val aside = File(parent, AtomicWriter.renameAsideName(from.name))
         if (!from.renameTo(aside)) return false
         if (aside.renameTo(to)) return true
         // Never leave the entry under the intermediate name.

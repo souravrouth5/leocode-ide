@@ -1,0 +1,41 @@
+# LeoCode smoke test
+generated: 2026-11-24T17:28:03Z
+serial:    11f98015
+model:     Redmi Note 7S
+api:       28
+apk:       dist/release/leocode-1011.apk
+
+## window focus
+mCurrentFocus: <unavailable>
+old-target-SDK warning dialog: manual observation
+  heuristic from focus: unknown (dumpsys reported no mCurrentFocus)
+
+## am start -W
+Starting: Intent { cmp=dev.leocode/.MainActivity }
+Status: ok
+Activity: dev.leocode/.MainActivity
+ThisTime: 7237
+TotalTime: 7237
+WaitTime: 7862
+Complete
+
+## verdict
+pid:        11480
+
+## logcat
+--------- beginning of main
+--------- beginning of system
+11-24 22:57:46.814 E/libc    (11317): Access denied finding property "ro.vendor.display.type"
+--------- beginning of crash
+11-24 22:57:48.086 E/libc    (11348): Access denied finding property "ro.vendor.display.type"
+11-24 22:57:49.694 E/libc    (  757): Access denied finding property "persist.sys.display_debug"
+11-24 22:57:50.391 E/libc    (11332): Access denied finding property "ro.vendor.at_library"
+11-24 22:57:59.716 E/libc    (11480): Access denied finding property "vendor.camera.aux.packagelist"
+11-24 22:57:59.716 E/libc    (11480): Access denied finding property "vendor.camera.aux.packagelist"
+11-24 22:57:59.716 E/libc    (11480): Access denied finding property "vendor.camera.aux.packagelist"
+11-24 22:57:59.716 E/libc    (11480): Access denied finding property "vendor.camera.aux.packagelist"
+11-24 22:57:59.717 E/libc    (11480): Access denied finding property "vendor.camera.aux.packagelist"
+11-24 22:57:59.717 E/libc    (11480): Access denied finding property "vendor.camera.aux.packagelist"
+11-24 22:58:00.295 F/libc    (11466): Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x130 in tid 11467 (Binder:11466_1), pid 11466 (cmd)
+11-24 22:58:00.418 E/DEBUG   (11672): failed to open directory /proc/11467/fd: No such file or directory
+11-24 22:58:01.051 D/LeoCodeWeb(11480): The Content Security Policy directive 'frame-ancestors' is ignored when delivered via a <meta> element.  (https://appassets.androidplatform.net/assets/web/index.html?mode=system&theme=dark:14)

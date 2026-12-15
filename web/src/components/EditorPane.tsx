@@ -221,8 +221,8 @@ export async function formatDocument(
     }
   }
 
-  const currentText = view.state.doc.toString()
-  const cursorOffset = view.state.selection.main.head
+  let currentText = view.state.doc.toString()
+  let cursorOffset = view.state.selection.main.head
 
   try {
     const [prettier, babel, estree, htmlPlugin, postcss, markdownPlugin] =
@@ -236,6 +236,16 @@ export async function formatDocument(
       markdownPlugin
     ] as unknown as (string | import("prettier").Plugin)[]
 
+    // The user may keep typing while Prettier loads (slow on first format).
+    // Re-read after the await: formatting the stale snapshot and replacing
+    // the whole buffer would silently discard those keystrokes (M-9), so
+    // re-format the text that is actually in the editor now.
+    const afterLoad = view.state.doc.toString()
+    if (afterLoad !== currentText) {
+      currentText = afterLoad
+      cursorOffset = Math.min(view.state.selection.main.head, currentText.length)
+    }
+
     const result = await prettier.formatWithCursor(currentText, {
       parser,
       plugins,
@@ -244,6 +254,15 @@ export async function formatDocument(
       singleQuote: false,
       semi: true
     })
+
+    // Same guard around the format itself: if the buffer moved again while
+    // formatting, bail rather than replace text we never formatted.
+    if (view.state.doc.toString() !== currentText) {
+      return {
+        success: false,
+        message: "Document changed while formatting — not applied"
+      }
+    }
 
     if (result.formatted !== currentText) {
       view.dispatch({
@@ -324,9 +343,16 @@ export function EditorPane({
   onNotificationRef.current = onNotification
   formatOnSaveRef.current = formatOnSave
 
+  // Synchronous in-flight flag: `formatting` state alone only disabled the
+  // toolbar button, so keyboard/menu/second format-on-save calls could run
+  // concurrently and race each other (M-9). Every format entry point funnels
+  // through handleFormat/handleSaveWithFormat, so guard here.
+  const formattingRef = useRef(false)
+
   const handleFormat = useCallback(async () => {
     const view = viewRef.current
-    if (!view) return
+    if (!view || formattingRef.current) return
+    formattingRef.current = true
     setFormatting(true)
     try {
       const res = await formatDocument(view, path)
@@ -334,6 +360,7 @@ export function EditorPane({
         onNotificationRef.current?.(res.message)
       }
     } finally {
+      formattingRef.current = false
       setFormatting(false)
       view.focus()
     }
@@ -343,7 +370,10 @@ export function EditorPane({
   handleFormatRef.current = handleFormat
 
   const handleSaveWithFormat = useCallback(async () => {
-    if (formatOnSaveRef.current) {
+    // A format is already in flight: save the buffer as-is rather than
+    // queueing a second format or saving a half-applied one (M-9). The
+    // in-flight format itself re-reads the doc and bails if it changed.
+    if (formatOnSaveRef.current && !formattingRef.current) {
       await handleFormatRef.current()
     }
     onSaveRef.current()

@@ -1,5 +1,6 @@
 package dev.leocode.workspace
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -99,13 +100,9 @@ class SearchEngine(
             if (file.length() > maxFileBytes) return true
             if (!isText(file)) return true
 
-            val text = try {
-                file.readText(Charsets.UTF_8)
-            } catch (_: IOException) {
-                return true
-            } catch (_: SecurityException) {
-                return true
-            }
+            // Bounded read (L-2): the length check above is not enough, because
+            // a file being appended to can grow between the check and the read.
+            val text = readBoundedText(file) ?: return true
             if (text.contains('\uFFFD')) {
                 // readText replaces malformed bytes; do not search a binary as text.
                 return true
@@ -152,6 +149,35 @@ class SearchEngine(
     private fun preview(line: String): String {
         val trimmed = line.trim()
         return if (trimmed.length <= 240) trimmed else trimmed.take(237) + "…"
+    }
+
+    /**
+     * Reads at most [maxBytes] bytes from [file] as UTF-8, or `null` when the
+     * file grows past the bound while reading or cannot be read. The bound is
+     * checked before each chunk is buffered, so memory stays within
+     * [maxBytes] even if the file grows mid-read (L-2) — unlike `readText`.
+     */
+    internal fun readBoundedText(file: File, maxBytes: Long = maxFileBytes): String? {
+        if (maxBytes < 0) return null
+        return try {
+            file.inputStream().use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) return null
+                    out.write(buffer, 0, read)
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
     private fun isText(file: File): Boolean {

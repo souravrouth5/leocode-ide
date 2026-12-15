@@ -5,7 +5,6 @@ import dev.leocode.core.language.LanguageRegistry
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 
 /**
@@ -33,9 +32,18 @@ class LanguageHandler(
             json.encodeToJsonElement(LanguageListReply.serializer(), reply) as JsonObject
         }
         "language.plan" -> {
-            val req = json.decodeFromJsonElement(LanguagePlanRequest.serializer(), payload)
+            val req = json.decodePayload(LanguagePlanRequest.serializer(), payload, method)
             val projectDir = if (req.project != null) {
-                jail.resolve(req.project)
+                try {
+                    // A relative project belongs to the active workspace, not
+                    // the jail's default root (L-4, same fix as Task 27).
+                    jail.resolve(req.project, activeRoot())
+                } catch (e: SecurityException) {
+                    throw BridgeException(
+                        ErrorCode.E_PATH_OUTSIDE_ROOT,
+                        "project is outside the allowed roots"
+                    )
+                }
             } else {
                 activeRoot()
             }

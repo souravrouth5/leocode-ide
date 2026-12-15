@@ -16,6 +16,13 @@ fun envOrProp(env: String, prop: String): String? =
 
 val versionNameOverride = envOrProp("LEOCODE_VERSION_NAME", "leocode.versionName")
 val versionCodeRaw = envOrProp("LEOCODE_VERSION_CODE", "leocode.versionCode")
+// VERSION_CODE_CAP (M-16): the single cap shared by this file,
+// scripts/version-from-tag.sh, scripts/build-release.sh and the nightly band
+// in .github/workflows/ci.yml. No build may mint a code >= CAP. Tag codes are
+// at most 2_099_099_999; nightlies live in [2_099_100_000, CAP)
+// (2_099_100_000 + run number), i.e. above every tag code but strictly below
+// the cap, so rc->rc and nightly->nightly updates still move forward.
+val versionCodeCap = 2_100_000_000
 val versionCodeOverride = versionCodeRaw?.let {
     it.toIntOrNull() ?: throw GradleException(
         "LEOCODE_VERSION_CODE must be a positive integer, got '$it'"
@@ -23,6 +30,11 @@ val versionCodeOverride = versionCodeRaw?.let {
 }
 if (versionCodeOverride != null && versionCodeOverride <= 0) {
     throw GradleException("LEOCODE_VERSION_CODE must be positive, got $versionCodeOverride")
+}
+if (versionCodeOverride != null && versionCodeOverride >= versionCodeCap) {
+    throw GradleException(
+        "LEOCODE_VERSION_CODE must be below $versionCodeCap, got $versionCodeOverride"
+    )
 }
 val updateManifestUrl = envOrProp("LEOCODE_UPDATE_URL", "leocode.updateUrl")
     ?: "https://github.com/souravrouth5/leocode-ide/releases/latest/download/release.json"
@@ -59,6 +71,9 @@ android {
         targetSdk = controlTargetSdk ?: 28
         versionCode = versionCodeOverride ?: 2
         versionName = versionNameOverride ?: "0.1.0"
+        // Gate 9: device-only surfaces (Keystore, provider digests, process
+        // timeouts) are covered by androidTest and run on real hardware.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Task 28: the signed release manifest URL; override for a mirror/demo.
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateManifestUrl\"")
 
@@ -180,6 +195,9 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.27.1")
 
     testImplementation("junit:junit:4.13.2")
+
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }
 
 /**

@@ -128,7 +128,10 @@ class TerminalRegistry(
                 thread(isDaemon = true, name = "leocode-term-rootpid-$id") {
                     val rp = rootManager.awaitRootPid(pidFile)
                     if (rp != null) {
-                        session.rootPid = rp
+                        // awaitRootPid already stamps the host boot id host-side and
+                        // rewrites the pidfile in the 3-field format; stamp again
+                        // defensively (idempotent) so the in-memory record matches.
+                        session.rootPid = rootManager.stampRootPidFile(pidFile, rp)
                         rootManager.markGranted()
                     }
                 }

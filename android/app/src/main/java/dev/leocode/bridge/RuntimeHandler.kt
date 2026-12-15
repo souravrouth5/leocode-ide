@@ -21,6 +21,12 @@ import kotlinx.serialization.json.JsonObject
  * then stream `runtime.progress` and finish with one `runtime.result` event. The
  * reply no longer waits for the download, so the 10 s bridge timeout does not
  * apply to a slow install. Ids are locked with `E_BUSY` while a job runs.
+ *
+ * `runtime.uninstall` is rejected with `E_BUSY` while any job is in flight
+ * (M-2): uninstall deletes the live `usr` prefix and the shared download cache,
+ * so racing an install would corrupt the tree — or the install's rollback
+ * would resurrect the just-deleted runtime. The cache is shared, so any job,
+ * not just one for the same id, blocks an uninstall.
  */
 class RuntimeHandler(
     context: Context,
@@ -42,7 +48,7 @@ class RuntimeHandler(
     }
 
     private val installer = RuntimeInstaller(context.applicationContext, workspace)
-    private val jobs = ConcurrentHashMap<String, AtomicBoolean>()
+    private val jobs = RuntimeJobRegistry()
     private val io = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "leocode-runtime").apply { isDaemon = true }
     }
@@ -84,7 +90,7 @@ class RuntimeHandler(
                     json.decodePayload(RuntimeCancelRequest.serializer(), payload, method)
                 val id = request.id
                     ?: throw BridgeException(ErrorCode.E_BAD_ENVELOPE, "id is required")
-                val flag = jobs[id]
+                val flag = jobs.flagFor(id)
                 flag?.set(true)
                 respond(
                     AsyncReply.Ok(
@@ -116,7 +122,7 @@ class RuntimeHandler(
         val runtimeId = request.id
             ?: throw BridgeException(ErrorCode.E_BAD_ENVELOPE, "id is required")
         val cancelled = AtomicBoolean(false)
-        if (jobs.putIfAbsent(runtimeId, cancelled) != null) {
+        if (jobs.tryRegister(runtimeId, cancelled) != null) {
             throw BridgeException(ErrorCode.E_BUSY, "$runtimeId is already being installed")
         }
 
@@ -167,7 +173,7 @@ class RuntimeHandler(
                     message = "the runtime could not be installed"
                 )
             } finally {
-                jobs.remove(runtimeId)
+                jobs.unregister(runtimeId, cancelled)
             }
             sink.event(
                 "runtime.result",
@@ -184,6 +190,15 @@ class RuntimeHandler(
         )
         val runtimeId = request.id
             ?: throw BridgeException(ErrorCode.E_BAD_ENVELOPE, "id is required")
+        // Reject synchronously, before dispatching to the pool (M-2): an
+        // in-flight install/repair is writing the prefix and the shared
+        // download cache that uninstall deletes.
+        jobs.busyIdForUninstall(runtimeId)?.let { busyId ->
+            throw BridgeException(
+                ErrorCode.E_BUSY,
+                "a runtime job for $busyId is in flight; try again when it finishes"
+            )
+        }
         io.execute {
             val reply = try {
                 installer.uninstall(runtimeId)
@@ -223,6 +238,46 @@ class RuntimeHandler(
      * retire on their own.
      */
     override fun close() {
+        jobs.cancelAll()
+    }
+}
+
+/**
+ * In-flight install/repair jobs, keyed by runtime id (M-2).
+ *
+ * Pure JVM (no Android types) so the single-flight and busy rules can be unit
+ * tested. Installs register with [tryRegister]; [busyIdForUninstall] reports
+ * the id blocking an uninstall — any in-flight job, because the download cache
+ * is shared between runtimes even though the live prefix is per-id.
+ */
+internal class RuntimeJobRegistry {
+
+    private val jobs = ConcurrentHashMap<String, AtomicBoolean>()
+
+    /** Returns the id if [id] already has a job running, else registers and returns null. */
+    fun tryRegister(id: String, cancelled: AtomicBoolean): String? =
+        if (jobs.putIfAbsent(id, cancelled) == null) null else id
+
+    /** Removes [id]'s job only if it is still the one registered with [cancelled]. */
+    fun unregister(id: String, cancelled: AtomicBoolean) {
+        jobs.remove(id, cancelled)
+    }
+
+    fun flagFor(id: String): AtomicBoolean? = jobs[id]
+
+    /** Id of a job blocking an uninstall of [id], or null when uninstall may proceed. */
+    fun busyIdForUninstall(id: String): String? = when {
+        jobs.containsKey(id) -> id
+        jobs.isNotEmpty() -> jobs.keys.first()
+        else -> null
+    }
+
+    fun isBusy(id: String): Boolean = jobs.containsKey(id)
+
+    fun isBusy(): Boolean = jobs.isNotEmpty()
+
+    /** Asks every in-flight job to stop ([RuntimeHandler.close]). */
+    fun cancelAll() {
         jobs.values.forEach { it.set(true) }
     }
 }

@@ -1,7 +1,3 @@
-// @ts-expect-error Node module available in Vitest test runner
-import fs from "fs"
-// @ts-expect-error Node module available in Vitest test runner
-import path from "path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { BottomNav } from "../layout/BottomNav"
@@ -11,9 +7,13 @@ import { DialogHost } from "../dialogs/DialogHost"
 import { Onboarding } from "../onboarding/Onboarding"
 import { createAppStores, StoresProvider } from "../../app/stores"
 import { MockBridge } from "../../bridge/mock"
-
-// @ts-expect-error __dirname injected by test runner
-const currentDir: string = typeof __dirname !== "undefined" ? __dirname : "."
+// Raw imports avoid Node built-ins in the jsdom test environment (the module
+// resolution would hand back empty browser stubs for `fs`/`path`).
+import tabsCss from "../../styles/tabs.css?raw"
+import buttonsCss from "../../styles/buttons.css?raw"
+import keysCss from "../../styles/keys.css?raw"
+import tokensCss from "../../styles/tokens.css?raw"
+import sheetsCss from "../../styles/sheets.css?raw"
 
 afterEach(cleanup)
 
@@ -50,11 +50,6 @@ function contrastRatio(hex1: string, hex2: string): number {
 
 describe("Accessibility Audit (Task 29)", () => {
   describe("1. Touch target sizes and ergonomic spacing", () => {
-    const stylesDir = path.resolve(currentDir, "../../styles")
-    const tabsCss = fs.readFileSync(path.join(stylesDir, "tabs.css"), "utf-8")
-    const buttonsCss = fs.readFileSync(path.join(stylesDir, "buttons.css"), "utf-8")
-    const keysCss = fs.readFileSync(path.join(stylesDir, "keys.css"), "utf-8")
-
     it("enforces minimum 48dp target height for bottom navigation tabs", () => {
       // Android accessibility guidelines specify 48x48 dp minimum interactive target
       const tabItemMatch = tabsCss.match(/\.tabbar-item\s*\{[^}]*height:\s*([0-9]+)px/)
@@ -300,11 +295,6 @@ describe("Accessibility Audit (Task 29)", () => {
   })
 
   describe("4. Theme readability and WCAG contrast token verification", () => {
-    const tokensCss = fs.readFileSync(
-      path.resolve(currentDir, "../../styles/tokens.css"),
-      "utf-8"
-    )
-
     // Token extraction helper
     const extractToken = (blockRegex: RegExp, varName: string): string => {
       const blockMatch = tokensCss.match(blockRegex)
@@ -366,11 +356,6 @@ describe("Accessibility Audit (Task 29)", () => {
   })
 
   describe("5. 200% font zoom & container reflow readiness", () => {
-    const sheetsCss = fs.readFileSync(
-      path.resolve(currentDir, "../../styles/sheets.css"),
-      "utf-8"
-    )
-
     it("ensures sheet dialog bodies allow vertical scrolling without content truncation", () => {
       // Under 200% font scaling, dialogs must not clip text; .sheet-body must scroll
       expect(sheetsCss).toMatch(/\.sheet-body\s*\{[^}]*overflow-y:\s*auto/)

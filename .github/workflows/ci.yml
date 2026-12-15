@@ -53,6 +53,26 @@ jobs:
       - name: Build
         run: npm run build
 
+      # M-18: the committed bundle under android/app/src/main/assets/web must
+      # match a fresh build. Local assembleDebug packages the committed copy,
+      # so drift would ship silently; mirror the types.gen.ts gate in the
+      # android job. The bundle stays committed (do not stop committing it) —
+      # this only fails when a rebuild would change it. Run
+      # scripts/sync-web.sh and commit the result to fix.
+      - name: Committed web bundle is up to date (M-18 drift check)
+        working-directory: ${{ github.workspace }}
+        run: |
+          dest="android/app/src/main/assets/web"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          cp -R web/dist/. "$dest/"
+          if [ -n "$(git status --porcelain -- android/app/src/main/assets/web)" ]; then
+            echo "::error::android/app/src/main/assets/web is stale or untracked. Run scripts/sync-web.sh and commit the result."
+            git --no-pager status --porcelain -- android/app/src/main/assets/web || true
+            git --no-pager diff --stat -- android/app/src/main/assets/web || true
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: web-dist
@@ -117,6 +137,12 @@ jobs:
       - name: Assemble the debug APK
         working-directory: android
         run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" assembleDebug
+
+      # Gate 9 runs on hardware by hand; compile the androidTest source set here
+      # so a break is caught in CI instead of when someone plugs in a phone.
+      - name: Compile the instrumented test APK
+        working-directory: android
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" assembleDebugAndroidTest
 
       - name: Generated bridge types are up to date (Task 7 drift check)
         working-directory: android
@@ -242,8 +268,38 @@ jobs:
             # of truth; a malformed tag aborts here instead of falling back to
             # the Gradle default version.
             out="$(scripts/version-from-tag.sh "$GITHUB_REF_NAME")"
-            eval "$out"
-            if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]] || [[ -z "$VERSION_NAME" ]]; then
+            # L-6: parse the two lines explicitly instead of evaluating the
+            # script output, so a future loosening of the tag validator can
+            # never become shell injection from a tag name. Behaviour for
+            # valid tags is identical: exactly one VERSION_NAME= and one
+            # VERSION_CODE= line, strictly validated below.
+            VERSION_NAME=""
+            VERSION_CODE=""
+            while IFS= read -r line; do
+              case "$line" in
+                VERSION_NAME=*)
+                  if [[ -n "$VERSION_NAME" ]]; then
+                    echo "::error::duplicate VERSION_NAME line from version-from-tag.sh."
+                    exit 1
+                  fi
+                  VERSION_NAME="${line#VERSION_NAME=}" ;;
+                VERSION_CODE=*)
+                  if [[ -n "$VERSION_CODE" ]]; then
+                    echo "::error::duplicate VERSION_CODE line from version-from-tag.sh."
+                    exit 1
+                  fi
+                  VERSION_CODE="${line#VERSION_CODE=}" ;;
+                *)
+                  echo "::error::unexpected line from version-from-tag.sh: '$line'"
+                  exit 1 ;;
+              esac
+            done <<<"$out"
+            # Further validation (M-16 cap included): VERSION_NAME must be a
+            # canonical version name and VERSION_CODE a positive integer
+            # strictly below the shared cap 2_100_000_000.
+            if [[ ! "$VERSION_NAME" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc(0|[1-8]))?$ ]] ||
+               [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] ||
+               (( VERSION_CODE >= 2100000000 )); then
               echo "::error::Could not resolve $GITHUB_REF_NAME to a version."
               exit 1
             fi
@@ -266,10 +322,21 @@ jobs:
           else
             # Nightly is a separate preview channel with a fixed asset name, so
             # each run overwrites the same files instead of accumulating them.
-            # Its code lives above every tag code (the tag maximum is
-            # 2,099,099,999) so nightly-to-nightly updates always move forward.
+            # Single cap (M-16): VERSION_CODE_CAP = 2_100_000_000, shared with
+            # scripts/version-from-tag.sh, scripts/build-release.sh and
+            # android/app/build.gradle.kts. The nightly band is
+            # [2_099_100_000, CAP): 2_099_100_000 + run_number. That is strictly
+            # above every tag code (tag maximum 2_099_099_999) and strictly
+            # below the cap (run_number < 900_000), so nightly-to-nightly
+            # updates always move forward without exceeding the cap. The
+            # guard below fails closed if run_number ever leaves the band;
+            # rc->rc updates are unaffected (rc tags keep tag codes).
             VERSION_NAME="0.0.0-nightly.${GITHUB_RUN_NUMBER}"
-            VERSION_CODE=$((2100000000 + GITHUB_RUN_NUMBER))
+            VERSION_CODE=$((2099100000 + GITHUB_RUN_NUMBER))
+            if (( VERSION_CODE < 2099100000 || VERSION_CODE >= 2100000000 )); then
+              echo "::error::Nightly VERSION_CODE $VERSION_CODE left the [2099100000, 2100000000) band (run_number=$GITHUB_RUN_NUMBER)."
+              exit 1
+            fi
             echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
             echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
             echo "tag=nightly" >> "$GITHUB_OUTPUT"
@@ -510,11 +577,27 @@ jobs:
             "platform-tools" \
             "build-tools;35.0.0" \
             "ndk;${NDK_VERSION}"
+          # sdkmanager's install root differs per runner image; locate the pinned
+          # NDK explicitly so the byte-exact launcher check uses it (the script
+          # otherwise falls back to the newest preinstalled NDK).
+          NDK_DIR="$(find "$ANDROID_HOME" "$HOME/Android/Sdk" /opt/android-sdk \
+            -maxdepth 4 -type d -name "${NDK_VERSION}" 2>/dev/null | head -1)"
+          if [ -z "$NDK_DIR" ]; then
+            echo "NDK ${NDK_VERSION} not found after install; contents:" >&2
+            ls "$ANDROID_HOME/ndk" 2>/dev/null || true
+            ls "$HOME/Android/Sdk/ndk" 2>/dev/null || true
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "pinned NDK: $NDK_DIR"
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/leocode-runtime
           key: python-runtime-${{ hashFiles('runtime-manifests/versions/*.json') }}
+
+      - name: Check the bundled Python launcher is up to date (M-19)
+        run: bash scripts/build-python-launcher.sh --check
 
       - name: Verify the pinned artifact, layout and 16 KB alignment
         run: |

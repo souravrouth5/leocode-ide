@@ -1,0 +1,46 @@
+LeoCode multi-runtime device verification — POCO F1 (D2, e76846f / 192.168.29.70:41505)
+Date: 2026-12-15
+Build: dist/release/leocode-1016.apk (0.1.0-rc16, versionCode 1016, signed release, R8)
+      sha256 bb9685fa6d4008e7dc53f8a2148c85588847b68ec13333fc3073195b3fc42704
+Artifacts: https://github.com/souravrouth5/leocode-ide/releases/tag/runtimes-v1
+  node-26.15.0-android-arm64.tar.gz  44,004,593 bytes  sha256 4e76a06f68e2ce7183d54e00a44bcee3762d77c4de097aec6b2bec63319ce80f
+  php-8.5.13-android-arm64.tar.gz    52,870,482 bytes  sha256 7453708da9f9986e7230ee7f5fbca1942d7fbea37505d8f546a3426e43dcfacf
+  java-21.0.13.1-android-arm64.tar.gz 142,436,981 bytes sha256 0f5f72a1c5e991d30ce3527b9193a879b9949dda78534911e691921750b9102c
+Screenshots: 20261215-runtimes/leocode-runtimes.png (list), leocode-php-done.png,
+             leocode-java-progress2.png, leocode-node-done.png (INSTALLED modals)
+
+== 1. Packaged binaries run as app UID (manual tar extraction, before in-app install) ==
+Termux deb closures extracted with tar (zip mangled symlinks: libz.so.1 became an
+11-byte file — extraction must preserve symlinks; the app uses SafeExtractor).
+$ node --version        -> v26.15.0 ; node -e "console.log('node-ok', 1+2)" -> node-ok 3
+$ npm --version         -> FAILED first build: #!/usr/bin/env node (no /usr/bin/env on Android)
+                           node .../npm-cli.js --version -> 12.2.3 (binary fine, shebang wrong)
+Fix: packaging rewrites shebangs to #!/system/bin/env ... and tarballs were rebuilt.
+$ php --version         -> PHP 8.5.13 (cli) ; php -r -> php-ok 3
+$ java --version        -> openjdk 21.0.13.1 ; java Main.java (single-file) -> java-ok 3
+$ jshell --version      -> jshell 21.0.13.1 (preferences-dir warnings only)
+
+== 2. In-app installs (Runtimes tab, rc16 release APK) ==
+PHP:    Install -> download 50.4 MB -> extract (161.1 MB / 1325 files at 88% observed)
+        -> INSTALLED "PHP 8.5.13 is ready"
+        First attempt failed E_IO "cannot replace the existing runtime": the manual-proof
+        setup left files/runtimes/ root-owned, so the app could not rename the old tree
+        during activation. chown of the parent dir (test-harness artifact, not app data)
+        + Retry -> PASS. Marker: {"id":"php","version":"8.5.13","versionCode":80513,...}
+Java:   Install -> download 135.8 MB -> extract -> INSTALLED "Java 21.0.13.1 is ready"
+        Marker: {"id":"java","version":"21.0.13.1","versionCode":2100131,...}
+Node:   Install -> download 42.0 MB -> extract -> INSTALLED "Node.js 26.15.0 is ready"
+        Marker: {"id":"node","version":"26.15.0","versionCode":261500,...}
+Python 3.14.10 was already installed in usr/ and still reports Installed.
+
+== 3. App-installed trees execute (app UID 10562, provider-style env) ==
+$ node --version -> v26.15.0 ; node -e -> node-ok 3 ; npm --version -> 12.2.3
+$ php --version  -> PHP 8.5.13 (cli) ; php -r -> php-ok 3
+$ java --version -> openjdk 21.0.13.1 ; java Main.java -> java-ok 3
+
+== Notes ==
+- Device connected over Wi-Fi ADB (192.168.29.70:41505) after USB dropped; screen-off
+  timeout raised to 30 min for the long installs (device setting, not app).
+- D1 (Android 9) was not connected for this run; multi-runtime device evidence is D2-only.
+- Signed Python runtime GitHub release (Task 24) unchanged: still owner-pending
+  (protected python-runtime environment). Python installs from python.org as before.

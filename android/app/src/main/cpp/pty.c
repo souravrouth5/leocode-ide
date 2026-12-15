@@ -328,6 +328,8 @@ JNIEXPORT jint JNICALL
 Java_dev_leocode_core_NativePty_waitFor(JNIEnv *env, jobject thiz, jint pid) {
     (void) env;
     (void) thiz;
+    // waitpid(-1) would reap any child; the host only ever waits a session pid.
+    if (pid <= 0) return -1;
     int status = 0;
     pid_t r;
     do {
@@ -368,6 +370,18 @@ Java_dev_leocode_core_NativePty_killGroup(JNIEnv *env, jobject thiz, jint pid, j
     if (!pid_is_safe_to_signal((pid_t) pid)) return -1;
     if (kill((pid_t) -pid, signal_number) == 0) return 0;
     return kill((pid_t) pid, signal_number);
+}
+
+/*
+ * Group-only kill for an orphan whose leader has already exited: never fall
+ * back to the bare pid, because that number may have been recycled (L-06).
+ */
+JNIEXPORT jint JNICALL
+Java_dev_leocode_core_NativePty_killGroupOnly(JNIEnv *env, jobject thiz, jint pid, jint signal_number) {
+    (void) env;
+    (void) thiz;
+    if (!pid_is_safe_to_signal((pid_t) pid)) return -1;
+    return kill((pid_t) -pid, signal_number);
 }
 
 JNIEXPORT jint JNICALL

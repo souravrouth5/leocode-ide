@@ -1,0 +1,37 @@
+# LeoCode smoke test
+generated: 2026-12-12T12:23:44Z
+serial:    11f98015
+model:     Redmi Note 7S
+api:       28
+apk:       android/app/build/outputs/apk/debug/app-debug.apk
+
+## window focus
+mCurrentFocus:   mCurrentFocus=Window{da969d1 u0 dev.leocode/dev.leocode.MainActivity}
+old-target-SDK warning dialog: manual observation
+  heuristic from focus: app has focus; no system dialog visible in focus
+
+## am start -W
+Starting: Intent { cmp=dev.leocode/.MainActivity }
+Status: ok
+Activity: dev.leocode/.MainActivity
+ThisTime: 3666
+TotalTime: 3666
+WaitTime: 3979
+Complete
+
+## verdict
+pid:        7819
+
+## logcat
+--------- beginning of main
+--------- beginning of system
+12-12 17:53:26.926 E/libc    ( 7623): Access denied finding property "ro.vendor.display.type"
+--------- beginning of crash
+12-12 17:53:29.755 E/libc    ( 7705): Access denied finding property "ro.vendor.display.type"
+12-12 17:53:36.024 E/libc    ( 7664): Access denied finding property "ro.vendor.at_library"
+12-12 17:53:40.913 E/libc    ( 7819): Access denied finding property "vendor.camera.aux.packagelist"
+12-12 17:53:40.913 E/libc    ( 7819): Access denied finding property "vendor.camera.aux.packagelist"
+12-12 17:53:40.914 E/libc    ( 7819): Access denied finding property "vendor.camera.aux.packagelist"
+12-12 17:53:40.915 E/libc    ( 7819): Access denied finding property "vendor.camera.aux.packagelist"
+12-12 17:53:40.915 E/libc    ( 7819): Access denied finding property "vendor.camera.aux.packagelist"
+12-12 17:53:42.042 D/LeoCodeWeb( 7819): The Content Security Policy directive 'frame-ancestors' is ignored when delivered via a <meta> element.  (https://appassets.androidplatform.net/assets/web/index.html?mode=system&theme=dark:14)

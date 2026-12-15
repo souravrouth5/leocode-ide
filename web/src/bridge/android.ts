@@ -396,11 +396,23 @@ export class AndroidBridge implements Bridge {
         const handler = this.streams.get(message.id)
         if (handler) {
           // A host payload must not throw into the window error handler (W-37).
+          // A throwing *consumer* must not kill the stream either: deleting
+          // the stream (and its failure hook) on one bad event orphaned the
+          // pending exit/result promise forever — runStore stayed `running`,
+          // installs stayed `installing`, recoverable only by reload (M-15).
+          // Drop just this event, report it, and keep the stream alive;
+          // teardown stays with the terminal events and disconnect().
           try {
             handler(message.event, message.payload)
-          } catch {
-            this.streams.delete(message.id)
-            this.streamFailures.delete(message.id)
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            this.background(
+              new AppError(
+                "E_INTERNAL",
+                `Dropped ${message.event} event (${detail})`
+              ),
+              `Stream event handler failed for ${message.event}`
+            )
           }
         }
       }

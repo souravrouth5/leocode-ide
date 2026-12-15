@@ -66,59 +66,39 @@ const DEFAULT_SUGGESTIONS: Record<PipFailureKind, string> = {
     "Inspect the installation log for details."
 }
 
+/** All matches (in log order) of a package-name pattern; the last one wins. */
+function lastPackageMatch(log: string, pattern: RegExp): string | undefined {
+  const matches = [...log.matchAll(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`))]
+  const last = matches[matches.length - 1]
+  return last?.[1] ? cleanPackageName(last[1]) : undefined
+}
+
 /**
  * Extracts candidate package name from pip log output.
+ *
+ * Patterns are tried in specificity order (requirement/distribution/wheel
+ * errors first), but within each pattern the *last* match wins: a log can
+ * collect several packages before failing on a later one, so the first
+ * `Collecting X` in the log may name an innocent package (M-13).
  */
 export function extractPackageName(rawLog: string): string | undefined {
-  // Try requirement specifier error: "Could not find a version that satisfies the requirement foo"
-  const reqMatch = rawLog.match(
-    /Could not find a version that satisfies the requirement\s+([A-Za-z0-9_.-]+)/i
+  return (
+    // "Could not find a version that satisfies the requirement foo"
+    lastPackageMatch(
+      rawLog,
+      /Could not find a version that satisfies the requirement\s+([A-Za-z0-9_.-]+)/i
+    ) ??
+    // "No matching distribution found for foo"
+    lastPackageMatch(rawLog, /No matching distribution found for\s+([A-Za-z0-9_.-]+)/i) ??
+    // "Failed building wheel for foo"
+    lastPackageMatch(rawLog, /Failed building wheel for\s+([A-Za-z0-9_.-]+)/i) ??
+    // "Building wheel for foo"
+    lastPackageMatch(rawLog, /Building wheel for\s+([A-Za-z0-9_.-]+)/i) ??
+    // "Running setup.py ... for foo"
+    lastPackageMatch(rawLog, /Running setup\.py\s+[^\n]*\s+for\s+([A-Za-z0-9_.-]+)/i) ??
+    // "Collecting foo" — last one, nearest the failure.
+    lastPackageMatch(rawLog, /Collecting\s+([A-Za-z0-9_.-]+)/i)
   )
-  if (reqMatch?.[1]) {
-    return cleanPackageName(reqMatch[1])
-  }
-
-  // Try distribution error: "No matching distribution found for foo"
-  const distMatch = rawLog.match(
-    /No matching distribution found for\s+([A-Za-z0-9_.-]+)/i
-  )
-  if (distMatch?.[1]) {
-    return cleanPackageName(distMatch[1])
-  }
-
-  // Try failed building wheel error: "Failed building wheel for foo"
-  const wheelMatch = rawLog.match(
-    /Failed building wheel for\s+([A-Za-z0-9_.-]+)/i
-  )
-  if (wheelMatch?.[1]) {
-    return cleanPackageName(wheelMatch[1])
-  }
-
-  // Try "Building wheel for foo"
-  const buildingMatch = rawLog.match(
-    /Building wheel for\s+([A-Za-z0-9_.-]+)/i
-  )
-  if (buildingMatch?.[1]) {
-    return cleanPackageName(buildingMatch[1])
-  }
-
-  // Try setup.py error: "Running setup.py ... for foo"
-  const setupMatch = rawLog.match(
-    /Running setup\.py\s+[^\n]*\s+for\s+([A-Za-z0-9_.-]+)/i
-  )
-  if (setupMatch?.[1]) {
-    return cleanPackageName(setupMatch[1])
-  }
-
-  // Try collecting line: "Collecting foo"
-  const collectMatch = rawLog.match(
-    /Collecting\s+([A-Za-z0-9_.-]+)/i
-  )
-  if (collectMatch?.[1]) {
-    return cleanPackageName(collectMatch[1])
-  }
-
-  return undefined
 }
 
 function cleanPackageName(name: string): string {
@@ -184,6 +164,14 @@ export function classifyPipError(log: string | string[]): PipClassification {
     text.includes("ProxyError") ||
     text.includes("CERTIFICATE_VERIFY_FAILED") ||
     text.includes("connection error") ||
+    // Connection-reset retry bursts end in ProtocolError('Connection aborted.',
+    // ConnectionResetError(104, ...)) / "Max retries exceeded"; none of the
+    // tokens above match them, so they used to fall through to UNKNOWN (M-13).
+    text.includes("ConnectionResetError") ||
+    text.includes("Connection aborted") ||
+    text.includes("Max retries exceeded") ||
+    text.includes("Read timed out") ||
+    text.includes("Connection reset by peer") ||
     (text.includes("WARNING: Retrying (Retry(") && text.includes("Could not fetch URL"))
   ) {
     return {

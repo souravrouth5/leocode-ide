@@ -15,9 +15,17 @@ import java.util.Base64
  * by `scripts/sign-manifest.sh`.
  */
 object RuntimeKeys {
-    /** Raw 32-byte Ed25519 public key for the `python` runtime. */
+    /**
+     * Raw 32-byte Ed25519 public key signing the runtime manifests. This one
+     * offline key signs every runtime manifest (python, node, php, java);
+     * [PYTHON] is retained as the historical name for the shared key.
+     */
     val PYTHON: ByteArray =
         Base64.getDecoder().decode("o081Jc/GA3GxcAQ5Blch3e/fCuNB4sxv1tMgBLnfw7s=")
+
+    /** The shared runtime-manifest signing key: the same key bytes as [PYTHON]. */
+    val RUNTIME: ByteArray
+        get() = PYTHON
 
     const val FINGERPRINT: String =
         "3552be7042e2dbb9a0088580db46fd2adb23139ad5b33cee11aef7209a96c95e"

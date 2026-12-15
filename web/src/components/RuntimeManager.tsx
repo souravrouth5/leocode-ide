@@ -67,27 +67,57 @@ const DEFAULT_RUNTIMES: RuntimeCardData[] = [
   {
     id: "node",
     name: "Node.js & npm",
-    category: "Phase 5 (Deferred)",
-    status: "missing",
-    path: "/data/data/dev.leocode/files/usr/bin/node",
-    description: "Empty extension point (D-017, Task 30). JavaScript / TypeScript language provider will be added after 0.1.",
+    category: "Bundled runtime",
+    status: "probing",
+    path: "/data/data/dev.leocode/files/runtimes/node/bin/node",
+    description: "Node.js 26.15.0 with npm, bundled for Android arm64-v8a.",
     guidance:
-      "Deferred behind LanguageProvider. Node.js, npm and dev servers will be supported via an independent language provider after 0.1.",
+      "Installed on demand. Runs JavaScript (.js, .mjs, .cjs) files via the Node.js language provider; npm is available to install packages from package.json.",
     envVars: {
-      NODE_PATH: "/data/data/dev.leocode/files/usr/lib/node_modules"
+      PATH: "/data/data/dev.leocode/files/runtimes/node/bin:/system/bin:/system/xbin",
+      LD_LIBRARY_PATH: "/data/data/dev.leocode/files/runtimes/node/lib",
+      NODE_PATH: "/data/data/dev.leocode/files/runtimes/node/lib/node_modules"
+    },
+    checkCommands: {
+      primary: ["node", "--version"],
+      secondary: ["npm", "--version"]
+    }
+  },
+  {
+    id: "php",
+    name: "PHP",
+    category: "Bundled runtime",
+    status: "probing",
+    path: "/data/data/dev.leocode/files/runtimes/php/bin/php",
+    description: "PHP 8.5.13 (CLI), bundled for Android arm64-v8a.",
+    guidance:
+      "Installed on demand. Runs PHP (.php) files via the PHP language provider, with its php.ini taken from the runtime prefix.",
+    envVars: {
+      PATH: "/data/data/dev.leocode/files/runtimes/php/bin:/system/bin:/system/xbin",
+      LD_LIBRARY_PATH: "/data/data/dev.leocode/files/runtimes/php/lib",
+      PHPRC: "/data/data/dev.leocode/files/runtimes/php/etc/php"
+    },
+    checkCommands: {
+      primary: ["php", "--version"]
     }
   },
   {
     id: "java",
     name: "Java / OpenJDK",
-    category: "Phase 6 (Deferred)",
-    status: "missing",
-    path: "/data/data/dev.leocode/files/usr/lib/jvm",
-    description: "Empty extension point (D-017, Task 30). Java language provider will be added after 0.1.",
+    category: "Bundled runtime",
+    status: "probing",
+    path: "/data/data/dev.leocode/files/runtimes/java/lib/jvm/bin/java",
+    description: "OpenJDK 21.0.13.1, bundled for Android arm64-v8a.",
     guidance:
-      "Deferred behind LanguageProvider. OpenJDK execution will be supported via an independent language provider after 0.1.",
+      "Installed on demand. Runs single-file Java (.java) programs via the Java language provider; the matching javac and jshell ship in the same JDK.",
     envVars: {
-      JAVA_HOME: "/data/data/dev.leocode/files/usr/lib/jvm"
+      PATH: "/data/data/dev.leocode/files/runtimes/java/lib/jvm/bin:/data/data/dev.leocode/files/runtimes/java/bin:/system/bin:/system/xbin",
+      JAVA_HOME: "/data/data/dev.leocode/files/runtimes/java/lib/jvm",
+      LD_LIBRARY_PATH:
+        "/data/data/dev.leocode/files/runtimes/java/lib:/data/data/dev.leocode/files/runtimes/java/lib/jvm/lib"
+    },
+    checkCommands: {
+      primary: ["/data/data/dev.leocode/files/runtimes/java/lib/jvm/bin/java", "--version"]
     }
   },
   {
@@ -129,9 +159,18 @@ const PHASE_LABELS: Record<string, string> = {
   done: "Done"
 }
 
-const INSTALL_DETAILS: Record<string, { version: string; download: string; disk: string }> = {
-  python: { version: "3.14.10", download: "22 MB", disk: "~45 MB" }
+const INSTALL_DETAILS: Record<
+  string,
+  { name: string; version: string; download: string; disk: string }
+> = {
+  python: { name: "Python", version: "3.14.10", download: "22 MB", disk: "~45 MB" },
+  node: { name: "Node.js", version: "26.15.0", download: "~42 MB", disk: "~125 MB" },
+  php: { name: "PHP", version: "8.5.13", download: "~50 MB", disk: "~180 MB" },
+  java: { name: "Java", version: "21.0.13.1", download: "~136 MB", disk: "~280 MB" }
 }
+
+/** Bundled runtimes whose `runtime.catalog` entry is authoritative when present. */
+const BUNDLED_RUNTIME_IDS = new Set(["python", "node", "php", "java"])
 
 function installErrorHint(code: string, message: string): string {
   switch (code) {
@@ -233,16 +272,21 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
       }
 
       const entry = catalog.find((candidate) => candidate.id === item.id)
-      if (entry && !entry.installed) {
-        item.status = "missing"
-        item.version = undefined
-        item.subVersion = undefined
+      // The catalog is authoritative for bundled runtimes: it checks the signed
+      // manifest and the installed executables, so skip the shell probe, whose
+      // bare `node`/`php`/`java` lookup can false-negative on PATH/LD_LIBRARY_PATH.
+      if (entry && BUNDLED_RUNTIME_IDS.has(item.id)) {
+        if (!entry.installed) {
+          item.status = "missing"
+          item.version = undefined
+          item.subVersion = undefined
+        } else {
+          item.status = entry.healthy ? "installed" : "error"
+          item.version = entry.version
+          item.subVersion = undefined
+        }
         updated[i] = item
         continue
-      }
-      if (entry?.installed) {
-        item.status = entry.healthy ? "installed" : "error"
-        item.version = entry.version
       }
 
       if (!item.checkCommands) {
@@ -411,8 +455,9 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
     cancelRef.current?.()
   }
 
-  const isPython = selectedRuntime?.id === "python"
   const details = selectedRuntime ? INSTALL_DETAILS[selectedRuntime.id] : undefined
+  /** A runtime is installable when it has a bundled package in INSTALL_DETAILS. */
+  const isInstallable = details !== undefined
   const installedNow = progress?.phase === "done"
   const percent =
     progress && progress.total > 0
@@ -429,7 +474,8 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
           <div>
             <h2 className="runtime-heading">Runtime Environments</h2>
             <p className="runtime-sub">
-              Manage Python, Node.js, toolchains, and execution environments on device.
+              Manage Python, Node.js, PHP, Java, toolchains, and execution environments on
+              device.
             </p>
           </div>
         </div>
@@ -528,15 +574,15 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
                     onClick={() => triggerInstall(rt)}
                     disabled={installing}
                     title={
-                      rt.id === "python"
-                        ? "Download and install Python 3.14.10"
+                      INSTALL_DETAILS[rt.id]
+                        ? `Download and install ${INSTALL_DETAILS[rt.id].name} ${INSTALL_DETAILS[rt.id].version}`
                         : "See what this runtime needs"
                     }
                   >
                     <span>
                       {installing && selectedRuntime?.id === rt.id
                         ? "Installing…"
-                        : rt.id === "python"
+                        : INSTALL_DETAILS[rt.id]
                           ? "Install"
                           : "Setup info"}
                     </span>
@@ -651,14 +697,9 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
                   <strong>Installed</strong>
                   <p>
                     {details
-                      ? `Python ${details.version} is ready.`
+                      ? `${details.name} ${details.version} is ready.`
                       : `${selectedRuntime.name} is ready.`}{" "}
-                    {isPython && (
-                      <>
-                        Run <code>python3 --version</code>, <code>pip --version</code>, or open the
-                        terminal to use it.
-                      </>
-                    )}
+                    Open the terminal to use it.
                   </p>
                 </div>
               )}
@@ -686,7 +727,7 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
                 </div>
               )}
 
-              {!progress && !installError && isPython && details && (
+              {!progress && !installError && isInstallable && details && (
                 <div className="install-info">
                   <div className="install-facts">
                     <span>
@@ -700,10 +741,11 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
                     </span>
                   </div>
                   <p className="install-note">
-                    Downloads from python.org, verifies the signed manifest and the package
-                    SHA-256, then health-checks the installed tree before replacing the previous
-                    one. An interrupted download resumes. Pure-Python packages and Android wheels
-                    work; manylinux/musllinux wheels do not.
+                    Downloads the bundled {details.name} package, verifies the signed manifest and
+                    the package SHA-256, then health-checks the installed tree before replacing
+                    the previous one. An interrupted download resumes.
+                    {selectedRuntime.id === "python" &&
+                      " Pure-Python packages and Android wheels work; manylinux/musllinux wheels do not."}
                   </p>
                   {!bridge.installRuntime && (
                     <p className="install-note">
@@ -714,7 +756,7 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
                 </div>
               )}
 
-              {!progress && !installError && !isPython && (
+              {!progress && !installError && !isInstallable && (
                 <div className="install-notice warning" role="alert">
                   <strong>Installation unavailable</strong>
                   <p>
@@ -766,16 +808,18 @@ export function RuntimeManager({ bridge, info, onOpenTerminal, onRuntimeInstalle
                     )}
                   </>
                 )}
-              {!installedNow && !progress && isPython && (
+              {!installedNow && !progress && isInstallable && (
                 <button
                   className="btn primary"
                   onClick={() => void startInstall()}
                   disabled={!bridge.installRuntime}
                 >
-                  {installError ? "Retry install" : `Install Python ${details?.version ?? "3"}`}
+                  {installError
+                    ? "Retry install"
+                    : `Install ${details?.name ?? selectedRuntime.name} ${details?.version ?? ""}`.trim()}
                 </button>
               )}
-              {!installedNow && !progress && !isPython && onOpenTerminal && (
+              {!installedNow && !progress && !isInstallable && onOpenTerminal && (
                 <button
                   className="btn primary"
                   onClick={() => {

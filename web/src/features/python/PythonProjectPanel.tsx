@@ -48,12 +48,31 @@ export function PythonProjectPanel() {
   const handleCreateTemplate = async () => {
     setCreatingTemplate(true)
     try {
-      const created = await createPythonProjectTemplate(bridge)
-      notifications.getState().enqueue({
-        kind: "info",
-        message: `Created Python project template: ${created.join(", ")}`,
-        durationMs: 4_000
-      })
+      const { created, skipped } = await createPythonProjectTemplate(bridge)
+      if (created.length > 0) {
+        notifications.getState().enqueue({
+          kind: "info",
+          message: `Created Python project template: ${created.join(", ")}`,
+          durationMs: 4_000
+        })
+      }
+      if (skipped.length > 0) {
+        // Existing files are left untouched (H-1); say which ones and why.
+        notifications.getState().enqueue({
+          kind: "warning",
+          message:
+            `Kept your existing ${skipped.length === 1 ? "file" : "files"} (not overwritten): ` +
+            skipped.join(", "),
+          durationMs: 6_000
+        })
+      }
+      if (created.length === 0 && skipped.length === 0) {
+        notifications.getState().enqueue({
+          kind: "info",
+          message: "Nothing to create: the template files already exist",
+          durationMs: 4_000
+        })
+      }
       await files.getState().refresh()
       await python.getState().refresh()
     } catch (err) {

@@ -153,7 +153,7 @@ has a UI catalog entry (`web/src/errors/catalog.ts`, Task 12).
 | `workspace.open` | `{ id }` → `{ id, name, path }` | live (Task 14) | Makes it the active root and updates `lastOpened` |
 | `workspace.rename` | `{ id, name }` → `{}` | live (Task 14) | Display name only; the directory does not move |
 | `workspace.delete` | `{ id }` → `{}` | live (Task 14) | Confirmation in UI; moves to trash; `default` is refused |
-| `fs.list` | `{ path }` → `[{ name, path, kind, size, mtime }]` | live | No recursion |
+| `fs.list` | `{ path }` → `[{ name, path, kind, size, mtime }]` | live | No recursion. Crash leftovers are not listed: an `AtomicWriter` `.tmp` is hidden while its target exists, and a case-only rename's `.rename` aside is hidden while the original name exists. When the original is gone, the leftover is the only copy and is listed |
 | `fs.stat` | `{ path }` → `{ path, kind, size, mtime, hash }` | live (Task 15) | SHA-256 baseline used for conflict detection |
 | `fs.read` | `{ path, offset?, maxBytes? }` → `{ path, content, size, nextOffset, mtime, hash }` | live (chunking + hash, Task 15) | UTF-8 only, 4 MB cap per call; `nextOffset: -1` means the file ended; binaries and malformed UTF-8 → `E_BINARY`; anything that is not a regular file (FIFO, socket, device) → `E_NOT_DIR` |
 | `fs.write` | `{ path, content, expectedHash? }` → `{ path, size, mtime, hash }` | live (atomic since Task 4; `expectedHash` Task 15) | temp → fsync → rename; a stale `expectedHash` → `E_CONFLICT`; `null` means create/overwrite |

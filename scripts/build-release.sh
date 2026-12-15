@@ -25,10 +25,22 @@ if [[ "$version_name" =~ [[:space:]] ]]; then
   echo "error: version name must not contain whitespace: '$version_name'" >&2
   exit 2
 fi
+# VERSION_CODE_CAP (M-16): the single cap shared by this script,
+# scripts/version-from-tag.sh, android/app/build.gradle.kts and the nightly
+# band in ci.yml. No build may mint a code >= CAP. Nightlies live in
+# [2_099_100_000, CAP) (2_099_100_000 + run number), strictly below the cap and
+# above every tag code (at most 2_099_099_999); tag codes are rejected at the
+# cap by version-from-tag.sh. This replaces the old Int.MAX_VALUE bound, which
+# let local builds mint codes the tag/nightly paths could never produce.
+VERSION_CODE_CAP=2100000000
 if [[ ! "$version_code" =~ ^[1-9][0-9]*$ ]] ||
    (( ${#version_code} > 10 )) ||
-   { (( ${#version_code} == 10 )) && [[ "$version_code" > "2147483647" ]]; }; then
-  echo "error: version code must be a positive 32-bit integer: '$version_code'" >&2
+   { (( ${#version_code} == 10 )) && [[ "$version_code" > "2100000000" ]]; }; then
+  echo "error: version code must be a positive integer below $VERSION_CODE_CAP: '$version_code'" >&2
+  exit 2
+fi
+if (( version_code >= VERSION_CODE_CAP )); then
+  echo "error: version code must be below $VERSION_CODE_CAP: '$version_code'" >&2
   exit 2
 fi
 

@@ -3,9 +3,15 @@
 An Android coding IDE: file explorer, CodeMirror editor, terminal, Git/SSH, and
 on-demand language runtimes — running entirely on the phone, rooted or unrooted.
 
-> **Status: plan v9, Phases A–H done.** The IDE shell runs on Android 9 (D1) and Android 15 (D2).
-> Root mode (Phase E) is verified on D2 (rooted with Magisk 31.1); D1 remains unrooted as reference.
-> Not production-grade yet; see [`docs/RELEASE-READINESS.md`](docs/RELEASE-READINESS.md).
+> **Status: plan v9 — Phases A–H implemented.** The IDE shell runs on Android 9 (D1) and Android 15 (D2).
+> Phase E root mode is verified on both devices: D2 is rooted with Magisk 31.1, D1 stays unrooted as the
+> reference (unrooted rows E-01/E-02/E-10/E-13).
+> A minimal on-device test suite exists (gate 9) and passes on D1 (9 tests, 0 failures); CI only compiles
+> that source set, so it is run by hand before a release. Gate 9 has **not** been run on D2.
+> **Nothing is tagged yet — there is no `v0.1.0`.** What remains for the release is owner-side: the offline
+> key backup (M-2), the signed Python runtime release (M-3) and the GitHub PAT rotation (M-4), plus a green
+> CI run on the release commit (M-5) and the `v0.1.0` tag itself (M-6).
+> Per-gate release status: [`docs/RELEASE-READINESS.md`](docs/RELEASE-READINESS.md).
 > Live task list: [`PROGRESS.md`](PROGRESS.md) · Plan: [`docs/LeoCode_Implementation_Plan_v9.md`](docs/LeoCode_Implementation_Plan_v9.md)
 > · Picking this up? Start with [`docs/HANDOFF.md`](docs/HANDOFF.md).
 
@@ -76,8 +82,11 @@ Full steps, including running both phones on one USB cable via Wi-Fi ADB:
 ## Security posture (short)
 
 - No secrets cross the bridge; keys are Keystore-wrapped (AES-GCM) and never written in plaintext.
-- Every path from JS must be canonicalised and jailed to the workspace / shared-storage roots.
-  **Known gap:** the current bridge bypasses this check; Task 4 fixes it (plan v9 §3).
+- Every path from JS is canonicalised and jailed to the workspace / shared-storage roots by
+  `PathJail` (landed with Task 4, 2026-11-11): paths resolve against the canonical workspace root and
+  the shared-storage root while the permission is granted, and `..`, symlink and `dev.leocodeX`
+  escapes are rejected with `E_PATH_OUTSIDE_ROOT`. Contract:
+  [`docs/bridge-contract.md`](docs/bridge-contract.md).
 - Root mode is opt-in, warned and badged; file APIs never accept root paths (D-011).
 - Bridge = `addWebMessageListener` on the asset origin only. No `addJavascriptInterface`.
 - Executed project code has the app's UID (D-008). Only run projects you trust.

@@ -36,6 +36,14 @@ class SafeExtractorTest {
         healthTimeoutMs = 1_000
     )
 
+    /** New packaged runtimes: install.prefix="" and strip=0, entries at the tar root. */
+    private val prefixlessManifest = manifest.copy(
+        id = "node",
+        strip = 0,
+        prefix = "",
+        executables = listOf("bin/node")
+    )
+
     private class Entry(
         val name: String,
         val content: String = "",
@@ -81,6 +89,9 @@ class SafeExtractorTest {
 
     private fun extract(file: File, dest: File, extractor: SafeExtractor = extractor()) =
         extractor.extract(file, dest, manifest)
+
+    private fun extractPrefixless(file: File, dest: File) =
+        extractor().extract(file, dest, prefixlessManifest)
 
     @Test
     fun `extracts the prefix and keeps the executable bit`() {
@@ -289,5 +300,64 @@ class SafeExtractorTest {
         )
         assertEquals(1, result.files)
         assertFalse(File(dest, "README").exists())
+    }
+
+    @Test
+    fun `extracts a prefix-less package at the tar root`() {
+        val dest = destination()
+        val result = extractPrefixless(
+            tarGz(
+                Entry("bin/node", "#!/bin/sh\necho ok\n", 493),
+                Entry("lib/libnode.so", "payload"),
+                Entry("lib/node_modules/.keep", "")
+            ),
+            dest
+        )
+
+        assertEquals(3, result.files)
+        assertEquals("payload", File(dest, "lib/libnode.so").readText())
+        assertTrue(File(dest, "bin/node").canExecute())
+        assertTrue(File(dest, "lib/node_modules/.keep").isFile)
+    }
+
+    @Test
+    fun `accepts a relative symlink in a prefix-less package`() {
+        val dest = destination()
+        extractPrefixless(
+            tarGz(
+                Entry("bin/node", "x", 493),
+                Entry("lib/real.txt", "x"),
+                Entry("bin/alias", linkFlag = TarConstants.LF_SYMLINK, linkName = "../lib/real.txt")
+            ),
+            dest
+        )
+        assertTrue(Files.isSymbolicLink(File(dest, "bin/alias").toPath()))
+        assertEquals("x", File(dest, "bin/alias").readText())
+    }
+
+    @Test
+    fun `prefix-less relativeEntryPath keeps root entries and prunes build leftovers`() {
+        assertEquals("bin/tool", extractor().relativeEntryPath("bin/tool", prefixlessManifest))
+        assertEquals("lib/x.so", extractor().relativeEntryPath("lib/x.so", prefixlessManifest))
+        assertEquals(null, extractor().relativeEntryPath("include/node.h", prefixlessManifest))
+        assertEquals(
+            null,
+            extractor().relativeEntryPath("lib/pkgconfig/node.pc", prefixlessManifest)
+        )
+    }
+
+    @Test
+    fun `strip-zero with a named prefix drops that prefix`() {
+        val named = manifest.copy(prefix = "node-v22", strip = 0)
+        assertEquals("bin/node", extractor().relativeEntryPath("node-v22/bin/node", named))
+        assertEquals(null, extractor().relativeEntryPath("bin/node", named))
+        assertEquals(null, extractor().relativeEntryPath("README", named))
+    }
+
+    @Test
+    fun `python layout still maps prefix entries and skips outside entries`() {
+        assertEquals("bin/tool", extractor().relativeEntryPath("prefix/bin/tool", manifest))
+        assertEquals(null, extractor().relativeEntryPath("README", manifest))
+        assertEquals(null, extractor().relativeEntryPath("other/bin/tool", manifest))
     }
 }

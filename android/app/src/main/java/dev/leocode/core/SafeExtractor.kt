@@ -170,8 +170,28 @@ class SafeExtractor(
             )
         }
         if (parts.isEmpty() || parts.size <= manifest.strip) return null
-        if (parts.first() != manifest.prefix) return null
-        val relative = parts.drop(manifest.strip).joinToString("/")
+        val afterStrip = parts.drop(manifest.strip)
+        // Two layouts are supported:
+        //  * packaged runtimes with prefix="" and strip=0: tar entries are
+        //    already at the install root (bin/…, lib/…), so nothing is dropped
+        //    beyond [RuntimeManifest.strip];
+        //  * prefix="prefix" with strip=1 (python): stripping the first
+        //    component drops the "prefix" directory itself, and entries whose
+        //    first component is not the prefix (a stray README) are skipped.
+        // A non-empty prefix with strip=0 names the top directory explicitly,
+        // so it is dropped after verifying it matches.
+        val relativeParts: List<String> = when {
+            manifest.prefix.isEmpty() -> afterStrip
+            manifest.strip == 0 -> {
+                if (afterStrip.first() != manifest.prefix) return null
+                afterStrip.drop(1)
+            }
+            parts.first() == manifest.prefix -> afterStrip
+            afterStrip.first() == manifest.prefix -> afterStrip.drop(1)
+            else -> return null
+        }
+        if (relativeParts.isEmpty()) return null
+        val relative = relativeParts.joinToString("/")
         if (relative.isEmpty() || isPruned(relative)) return null
         return relative
     }

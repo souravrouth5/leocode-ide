@@ -178,6 +178,76 @@ describe("Git store (Phase F, Tasks 21–23)", () => {
     expect(lastNotice(stores)?.message).toBe("Git push cancelled")
   })
 
+  it("marks busy/opId synchronously and refuses a second network op (M-14)", async () => {
+    const bridge = new MockBridge()
+    const stores = createAppStores(bridge)
+    await stores.git.getState().init()
+    await stores.git.getState().saveRemote({
+      name: "origin",
+      url: "https://example.com/repo.git",
+      authKind: "https"
+    })
+
+    // Hold the first fetch open so a second op can try to double-start.
+    let releaseFetch!: () => void
+    const fetchCalls: Array<{ opId?: unknown }> = []
+    const realFetch = bridge.gitFetch.bind(bridge)
+    vi.spyOn(bridge, "gitFetch").mockImplementation(async (request, stream) => {
+      fetchCalls.push(request as { opId?: unknown })
+      await new Promise<void>((resolve) => {
+        releaseFetch = resolve
+      })
+      return realFetch(request, stream)
+    })
+    const pullSpy = vi.spyOn(bridge, "gitPull")
+
+    const fetching = stores.git.getState().fetch()
+    // busy/opId must be set synchronously (before any await on remotes/prompt).
+    expect(stores.git.getState().busy).toBe(true)
+    expect(stores.git.getState().opId).toBeTruthy()
+
+    // A second network op while one is in flight is a no-op.
+    await stores.git.getState().pull()
+    expect(pullSpy).not.toHaveBeenCalled()
+
+    releaseFetch()
+    await fetching
+    expect(stores.git.getState().busy).toBe(false)
+    expect(stores.git.getState().opId).toBeNull()
+    expect(fetchCalls).toHaveLength(1)
+  })
+
+  it("guards commit against double-taps while one is in flight (M-14)", async () => {
+    const bridge = new MockBridge()
+    const stores = createAppStores(bridge)
+    await stores.git.getState().init()
+    await stores.git.getState().refresh()
+    const untracked = stores.git.getState().status?.untracked?.[0]
+    expect(untracked).toBeTruthy()
+    await stores.git.getState().stage([untracked!.path])
+
+    let releaseCommit!: () => void
+    let commitCalls = 0
+    const realCommit = bridge.gitCommit.bind(bridge)
+    vi.spyOn(bridge, "gitCommit").mockImplementation(async (request) => {
+      commitCalls += 1
+      await new Promise<void>((resolve) => {
+        releaseCommit = resolve
+      })
+      return realCommit(request)
+    })
+
+    const first = stores.git.getState().commit("first")
+    // busy is set synchronously, so the double-tap is refused at once.
+    expect(stores.git.getState().busy).toBe(true)
+    expect(await stores.git.getState().commit("second")).toBe(false)
+    expect(commitCalls).toBe(1)
+
+    releaseCommit()
+    expect(await first).toBe(true)
+    expect(stores.git.getState().busy).toBe(false)
+  })
+
   it("drops workspace-scoped state when the workspace switches", async () => {
     const stores = createAppStores(new MockBridge())
     await stores.git.getState().init()

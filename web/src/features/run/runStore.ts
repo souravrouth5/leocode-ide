@@ -71,6 +71,37 @@ export const RUN_LIMIT = 200_000
 export const PYTHON_HINT =
   "Python is not installed on this device yet. Open Runtimes, install Python, then run the file again."
 
+const RUNTIME_MISSING_MESSAGE = /not installed|No such file|ENOENT|E_NO_RUNTIME|command not found/i
+
+/** Generic missing-runtime hint (`"<Runtime> is not installed ..."`), mirroring PYTHON_HINT. */
+export function runtimeMissingHint(kind: string, displayName?: string | null): string {
+  const name = displayName?.trim() ? displayName : kind
+  return `${name} is not installed on this device yet. Open Runtimes, install it, then run the file again.`
+}
+
+/**
+ * Append the missing-runtime hint when a spawn/plan failure looks like a missing
+ * runtime binary. Ordinary script errors keep their bare message.
+ */
+function hintForFailure(
+  message: string,
+  kind: string,
+  displayName?: string | null
+): string {
+  if (kind === "python") return `${message}\n\n${PYTHON_HINT}`
+  if (kind !== "shell" && RUNTIME_MISSING_MESSAGE.test(message)) {
+    return `${message}\n\n${runtimeMissingHint(kind, displayName)}`
+  }
+  return message
+}
+
+/** Absolute executables used when no language provider has been loaded yet. */
+const FALLBACK_RUNTIME_ARGV: Record<string, string> = {
+  node: "/data/data/dev.leocode/files/runtimes/node/bin/node",
+  php: "/data/data/dev.leocode/files/runtimes/php/bin/php",
+  java: "/data/data/dev.leocode/files/runtimes/java/lib/jvm/bin/java"
+}
+
 export const runKind = (path: string, language?: StoreApi<LanguageState>): string | null => {
   const name = baseName(path)
   const langState = language?.getState()
@@ -83,6 +114,9 @@ export const runKind = (path: string, language?: StoreApi<LanguageState>): strin
   }
   const lower = name.toLowerCase()
   if (lower.endsWith(".py")) return "python"
+  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) return "node"
+  if (lower.endsWith(".php")) return "php"
+  if (lower.endsWith(".java")) return "java"
   if (lower.endsWith(".sh") || lower.endsWith(".bash")) return "shell"
   return null
 }
@@ -242,7 +276,8 @@ export function createRunStore(deps: RunDeps): RunStore {
           if (!kind) {
             notifications.getState().enqueue({
               kind: "warning",
-              message: "LeoCode can only run files with a registered language provider (such as .py and .sh)",
+              message:
+                "LeoCode can only run files with a registered language provider (such as .py, .js, .php, .java and .sh)",
               detail: `${name} has no runner available`,
               durationMs: 6_000
             })
@@ -289,6 +324,7 @@ export function createRunStore(deps: RunDeps): RunStore {
               const planned = await bridge.languagePlan({ file: name })
               plan = { argv: planned.argv, env: planned.env }
             } catch (err) {
+              const message = (err as Error).message
               set({
                 sheetOpen: true,
                 run: {
@@ -296,7 +332,7 @@ export function createRunStore(deps: RunDeps): RunStore {
                   running: false,
                   exitCode: null,
                   segments: [],
-                  hint: (err as Error).message
+                  hint: hintForFailure(message, kind, provider.displayName)
                 }
               })
               return
@@ -345,7 +381,14 @@ export function createRunStore(deps: RunDeps): RunStore {
             }
           })
 
-          const argv = plan?.argv ?? (plan?.interpreter ? [plan.interpreter, name] : ["/system/bin/sh", name])
+          const fallbackExe = FALLBACK_RUNTIME_ARGV[kind]
+          const argv =
+            plan?.argv ??
+            (plan?.interpreter
+              ? [plan.interpreter, name]
+              : fallbackExe
+                ? [fallbackExe, name]
+                : ["/system/bin/sh", name])
           try {
             const runOptions = {
               ...(plan?.env ? { env: plan.env } : {}),
@@ -374,7 +417,7 @@ export function createRunStore(deps: RunDeps): RunStore {
           } catch (error) {
             // The run sheet is the error surface here; it shows the message and hint.
             const message = (error as Error).message
-            const hint = kind === "python" ? `${message}\n\n${PYTHON_HINT}` : message
+            const hint = hintForFailure(message, kind, provider?.displayName)
             finish(runId, null, hint)
           }
         } finally {

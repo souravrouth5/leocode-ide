@@ -292,6 +292,24 @@ describe("Python Indentation & Tab Size (Task 33)", () => {
       ]
       expect(calculatePythonIndent(nestedDoc, 3)).toBe(4)
     })
+
+    it("aligns clauses typed into an empty block with the header (M-12)", () => {
+      // Clause-first: the header itself is the previous non-empty line, so the
+      // dedent must not run past it.
+      expect(calculatePythonIndent(["def f():", "    if x:", "else:"], 2)).toBe(4)
+      expect(calculatePythonIndent(["def f():", "    try:", "except:"], 2)).toBe(4)
+      expect(calculatePythonIndent(["def f():", "    try:", "finally:"], 2)).toBe(4)
+      expect(calculatePythonIndent(["def f():", "    if x:", "elif y:"], 2)).toBe(4)
+      expect(calculatePythonIndent(["def f():", "    if x:", "    else:"], 2)).toBe(4)
+
+      // case sits one level inside its match header.
+      expect(calculatePythonIndent(["def f():", "    match command:", "case 1:"], 2)).toBe(8)
+      expect(calculatePythonIndent(["match command:", "case 1:"], 1)).toBe(4)
+
+      // Top-level empty block: clauses align with the header at column 0.
+      expect(calculatePythonIndent(["if x:", "else:"], 1)).toBe(0)
+      expect(calculatePythonIndent(["try:", "except ValueError:"], 1)).toBe(0)
+    })
   })
 
   describe("CodeMirror extension integration", () => {

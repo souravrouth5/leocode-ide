@@ -1,4 +1,4 @@
-# Handoff — LeoCode state after Phase E (Root Mode) and Tasks 30–33 (updated 2026-11-28)
+# Handoff — LeoCode state after Phase E (Root Mode) and Tasks 30–33 (updated 2026-12-12)
 
 Written for whoever picks this up next. It records what is done, what is open, how to reproduce the
 verification, and the traps that cost time. The task tracker (`PROGRESS.md`) and the device reports
@@ -11,11 +11,11 @@ Tasks 17–18, and Phase G Python Tasks 30–33) are completed, tested, and devi
 
 | Item | State |
 |---|---|
-| Branch | `feat/phase-g`; M-1 fix pass committed on top of `bdd5ece` |
+| Branch | `feat/dec-12` at `d60e85f`, tracking `origin/feat/dec-12` (`main` is at `feabc30`, the Phase G merge). **The 2026-12-12 triage changes are committed as `d60e85f` on `feat/dec-12` (pushed):** S-15 parent-directory fsync in `AtomicWriter`, S-16 atomic-temp hiding/`ScratchSweeper.sweepAtomicTemps`, L-06 `OrphanReaper`/`PidFileStore` boot-id work, plus the new `android/app/src/androidTest` suite. |
 | Phase E (Tasks 17–18) | **Done and device-verified on D2 (Magisk 31.1) and D1 (rc10/rc11, 2026-11-24).** Rebuilt and hardened in B1–B6: safe stream timeouts/cancellation, zero-prompt cached `root.status`, `root.lost` events + refusal banners, real root pid tracking + session kill via `su`, explicit `root.disable`, lazy `RootOrphanReaper`, phantom-process option. Evidence: [`docs/device-reports/20261124-phaseE-D2-e76846f.txt`](device-reports/20261124-phaseE-D2-e76846f.txt), [`docs/device-reports/20261124-phaseE-D1-11f98015.txt`](device-reports/20261124-phaseE-D1-11f98015.txt), [`reports/B6.md`](agent-briefs/reports/B6.md), [`reports/B6-followup.md`](agent-briefs/reports/B6-followup.md). |
 | Tasks 30–33 | **Done and device-verified on D2 and D1.** LanguageProvider registry, Python runner with stdin & duration, tappable stack tracebacks, pip classifier, interactive Python REPL in Terminal, Python indentation extension in CodeMirror, Python snippets, project templates (`main.py`, `requirements.txt`, `.gitignore`, `README.md`), in-app Python Compatibility Matrix sheet. **M-1 D1 parity closed 2026-11-28 on rc13**: interactive stdin (`proc.stdin`), tappable traceback frames and Python dedent re-verified on the oldest WebView, with a green D2 spot check (stdin, traceback, REPL, indent, snippets, compatibility sheet); see [`agent-briefs/reports/M1-D1-fix.md`](agent-briefs/reports/M1-D1-fix.md). |
-| Working tree | Release build `dist/release/leocode-1015.apk` (v0.1.0-rc15, versionCode 1015) built, minified, signed and installed on D2 (POCO F1). rc14 added the drawer safe-area insets, the Run-button class-collision fix and the fixed-height Settings sheet; rc15 makes the Runtimes "This project's Python" panel collapsible. See [`agent-briefs/reports/design-fixes.md`](agent-briefs/reports/design-fixes.md) and [`agent-briefs/reports/runtimes-collapse.md`](agent-briefs/reports/runtimes-collapse.md). |
-| Gates | Android 523 unit tests (0 failures, 1 skipped), `lintDebug`; web 63 test files / 504 tests, typecheck, lint, build clean. |
+| Working tree | Release build `dist/release/leocode-1015.apk` (v0.1.0-rc15, versionCode 1015) built, minified, signed and installed on D2 (POCO F1). rc14 added the drawer safe-area insets, the Run-button class-collision fix and the fixed-height Settings sheet; rc15 makes the Runtimes "This project's Python" panel collapsible. See [`agent-briefs/reports/design-fixes.md`](agent-briefs/reports/design-fixes.md) and [`agent-briefs/reports/runtimes-collapse.md`](agent-briefs/reports/runtimes-collapse.md). Since 2026-12-12 the tree also carries the §4.2 triage changes, **committed as `d60e85f` on `feat/dec-12` (pushed)**: S-15 (`AtomicWriter` parent-directory fsync, best effort, interrupt flag restored on `ClosedByInterruptException`), S-16 (`fs.list` hides a `.tmp`/`.rename` leftover only while its file exists (a stranded one stays visible); `ScratchSweeper.sweepAtomicTemps` sweeps a stale temp only after a later write replaced its target and never deletes a `.rename` aside) and L-06 (`OrphanReaper` scans `/proc` for group members after the recorded leader exits; `PidFileStore` stores the boot id and pre-reboot records are dropped without a signal). |
+| Gates | Android 547 unit tests (`:app:testDebugUnitTest`, 0 failures, 1 skipped), `lintDebug`, `assembleDebug`, 16 KB alignment (`scripts/check-elf-alignment.sh`, 2 ELF files) and bridge type drift (`generateBridgeTypes`, no diff) all pass; web 64 test files / 508 tests, `tsc --noEmit`, ESLint and the Vite build clean; release script tests 17/17. **Instrumented (gate 9): 9 tests, 0 failures on D1** — evidence [`docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt`](device-reports/20261212-gate9-instrumented-D1-11f98015.txt). CI compiles the androidTest source set (`assembleDebugAndroidTest`) but has no device job, because running it needs hardware. D1 smoke of the modified debug APK PASS (cold start 3666 ms, [`docs/device-reports/20261212-175302-smoke-11f98015.txt`](device-reports/20261212-175302-smoke-11f98015.txt)); the cold-start budget finding is unchanged (debug/non-minified build), so RELEASE-READINESS gate 19 stays PARTIAL. |
 | Devices | D1 (Redmi Note 7S, Android 9 / API 28, unrooted reference); D2 `e76846f` (POCO F1, LineageOS / Android 15 / API 35, Magisk 31.1 rooted, superuser access verified). |
 
 ## What Phase E (Tasks 17 & 18) added
@@ -242,7 +242,55 @@ adb -s <serial> shell run-as dev.leocode dd \
 
 ## What to do next
 
-See [`docs/REMAINING-WORK-PLAN.md`](REMAINING-WORK-PLAN.md) §5 for the remaining execution plan. M-1 is closed (2026-11-28); next are the §4.2 triage decisions and the 0.1 picks, the owner actions M-2…M-4, then **M-5 merge + CI** and **M-6 `v0.1.0`**.
+See [`docs/REMAINING-WORK-PLAN.md`](REMAINING-WORK-PLAN.md) §5 for the remaining execution plan. M-1 is
+closed (2026-11-28) and the **§4.2 triage is done (2026-12-12)**: S-15/S-16/L-06 are committed as
+`d60e85f` on `feat/dec-12` (pushed), the rest is deferred to 0.2 with written reasons, and gate 9 is
+green on hardware (9 tests, 0 failures on D1).
+
+**Current M-5 blocker — PR creation is blocked, so no pull request exists for `feat/dec-12`, but CI
+has been dispatched by hand on that branch and is green.** `gh` is not installed, and the
+fine-grained PAT in the `origin` remote lacks `Pull requests: write`; the GitHub API answers 403
+`Resource not accessible by personal API token`. A manual `workflow_dispatch` of the `CI` workflow
+(id 411104051) on `feat/dec-12` at `d60e85f` completed successfully — run
+[48976052319](https://github.com/souravrouth5/leocode-ide/actions/runs/48976052319): Web (lint +
+tests + build), Python runtime artifact, signed Python runtime release and Android (tests + lint +
+assemble + 16 KB) green, the signed release job skipped by design (only schedule/`main`/`v*` refs). A
+PR/merge and a green run on the release commit still remain. Unblock either by granting **Pull
+requests: write** (or using a classic PAT with `repo`) and creating the PR, or by opening
+<https://github.com/souravrouth5/leocode-ide/compare/main...feat/dec-12?expand=1> in a browser.
+
+What is left beyond that is owner-side: **M-2** (offline backup of the release keys), **M-3** (signed
+Python runtime release — closed 2026-12-15) and **M-4** (rotate the GitHub PAT),
+then **M-6 `v0.1.0`** (tag on `main`, stable-channel manifest, rc5 → 0.1.0 in-app on both phones,
+`smoke.sh`, Task 29 go/no-go update). `main` already contains the Phase G merge (`feabc30`), so no M-5
+merge is pending — but no green CI run is claimed for the release commit, so get one before tagging
+(the green run 48976052319 is on `feat/dec-12`, not on the merged `main`/release commit). A later
+dispatch at `e290703` (run 49518242364) is also fully green, including the signed Python
+runtime publish.
+
+**Multi-runtime addition (2026-12-15, committed as `f9ad98b` plus follow-up fixes):** Node.js
+26.15.0, PHP 8.5.13 and OpenJDK 21.0.13.1 were added as `LanguageProvider`s (D-019) with signed
+Termux-derived packages on the `runtimes-v1` GitHub prerelease; the installer now uses
+per-runtime prefixes (`files/runtimes/<id>`, Python keeps `usr/`). All three were installed
+in-app and executed on D2 with the locally built signed `0.1.0-rc16` APK
+(`dist/release/leocode-1016.apk`); evidence:
+[`docs/device-reports/20261215-runtimes-poco.txt`](device-reports/20261215-runtimes-poco.txt),
+packaging design: [`docs/reports/runtimes-packaging.md`](reports/runtimes-packaging.md).
+**D1 pass done the same day** (debug build of the same tree, in-place over the previous debug
+install): Python/Node/PHP/Java all installed in-app and executed, including in the terminal;
+instrumented suite re-run green (9/9). Two D1-only defects were found and fixed: a coinstalled
+Termux (0700, other UID) breaks Node via OpenSSL's compiled-in config path — fixed with
+`OPENSSL_CONF=/dev/null` in the terminal/provider/manifest envs — and CPython's
+`libsqlite3.so` shadows Termux's in a combined `LD_LIBRARY_PATH` — fixed by ordering runtime
+lib dirs before `usr/lib`. Evidence:
+[`docs/device-reports/20261215-runtimes-d1.txt`](device-reports/20261215-runtimes-d1.txt).
+M-3 is done: the `python-runtime` environment already existed, `RUNTIME_SIGNING_KEY` was set
+from the local offline key, and CI run 49518242364 (`e290703`, fully green) published the
+signed `python-runtime` prerelease (tarball/manifest/sig/wheel/`SHA256SUMS`; anonymous
+download verified) — Task 24 closed. M-2/M-4/M-6 above are unchanged. Pre-existing dirty-tree test breaks were
+repaired along the way (`GitEngineTest.ChannelLine`, `RootManagerTest` boot-id/uptime
+expectations, `gitStore.test.ts` mocks, `CompatibilityView` template seeds) plus a load-flaky
+`TrustStoreTest` join timeout and an NDK pin in `build-python-launcher.sh` for CI determinism.
 
 ## Traps that cost time (read before debugging a "network" failure)
 
@@ -256,7 +304,7 @@ See [`docs/REMAINING-WORK-PLAN.md`](REMAINING-WORK-PLAN.md) §5 for the remainin
    install. Keep `name-version-python-abi-platform.whl`.
 4. **D1's main logcat buffer is only 256 KB.** Run `adb logcat -G 16M` before a long sequence.
 5. **CI does not run on a branch push.** `ci.yml` triggers on `main` pushes, PRs and
-   `workflow_dispatch`; dispatch it by hand for `feat/phase-g`.
+   `workflow_dispatch`; dispatch it by hand for the working branch (for example `feat/dec-12`).
 6. **The GitHub PAT is still plaintext in `.git/config`.** Rotate it and move it to a credential
    helper; do not print remotes in shared output.
 7. **`adb shell input text` duplicates characters in the WebView IME** (`1+1` became `1+1+11` on

@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "java",
+  "version": "21.0.13.1",
+  "versionCode": 2100131,
+  "abi": [
+    "arm64-v8a"
+  ],
+  "minAndroid": 28,
+  "artifact": {
+    "url": "https://github.com/souravrouth5/leocode-ide/releases/download/runtimes-v1/java-21.0.13.1-android-arm64.tar.gz",
+    "sha256": "0f5f72a1c5e991d30ce3527b9193a879b9949dda78534911e691921750b9102c",
+    "size": 142436981
+  },
+  "install": {
+    "layout": "prefix",
+    "prefix": "",
+    "strip": 0,
+    "installedSize": 292569751,
+    "executables": [
+      "lib/jvm/bin/java",
+      "lib/jvm/bin/javac",
+      "lib/jvm/bin/jshell",
+      "bin/java",
+      "bin/javac",
+      "bin/jshell"
+    ]
+  },
+  "env": {
+    "PATH": "{{prefix}}/bin:{{prefix}}/lib/jvm/bin:/system/bin:/system/xbin",
+    "TMPDIR": "{{tmp}}",
+    "LD_LIBRARY_PATH": "{{prefix}}/lib:{{prefix}}/lib/jvm/lib",
+    "SSL_CERT_FILE": "{{prefix}}/etc/tls/cert.pem",
+    "JAVA_HOME": "{{prefix}}/lib/jvm"
+  },
+  "healthCheck": {
+    "argv": [
+      "lib/jvm/bin/java",
+      "--version"
+    ],
+    "timeoutMs": 30000
+  },
+  "limitations": [
+    "full Termux dependency closure kept (incl. pulseaudio/dbus/X11 for javax.sound/AWT); headless use does not need the audio stack",
+    "Termux binaries carry RUNPATH with the Termux prefix plus $ORIGIN; libraries resolve via LD_LIBRARY_PATH and $ORIGIN",
+    "JDK normalised to lib/jvm (java home); demo/ and sample/ removed",
+    "include/ headers are pruned at install time by SafeExtractor"
+  ]
+}

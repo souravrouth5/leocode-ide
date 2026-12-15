@@ -246,7 +246,15 @@ tap_tab() {
   fi
 }
 
-# Run a python command on device and verify expected sum (range(1000) sum = 499500)
+# Run a python probe on device and verify expected sum (range(1000) sum = 499500).
+# Only the app-prefix path (path 1) counts as success: it executes the bundled
+# runtime under /data/data/$app_id/files/usr. The run-as, on-device system
+# python3, and host python3 fallbacks that used to follow it could all print
+# 499500 without exercising the app's Python at all, letting a soak PASS prove
+# nothing about the in-app runtime (M-17). They are removed: if the app-prefix
+# path fails, the probe fails (empty/mismatched output, counted by the caller
+# and reported by wrap_up) even if some other python on the host/device works.
+# The labelled --dry-run path above is the only non-device success.
 run_python_probe() {
   if [ "$dry_run" -eq 1 ]; then
     echo "499500"
@@ -256,33 +264,18 @@ run_python_probe() {
   local py_code='import sys; print(sum(range(1000)))'
   local res=""
 
-  # Path 1: App standalone CPython runtime prefix
+  # Path 1 (only passing path): app standalone CPython runtime prefix.
   local app_py="/data/data/$app_id/files/usr/bin/python3"
   local app_home="/data/data/$app_id/files/usr"
   local app_lib="/data/data/$app_id/files/usr/lib"
-  
+
   res="$(adb_sh "PYTHONHOME=$app_home LD_LIBRARY_PATH=$app_lib $app_py -c '$py_code'" 2>/dev/null | tr -d '\r\n' || true)"
   if [ "$res" = "499500" ]; then
     echo "$res"
     return 0
   fi
 
-  # Path 2: run-as context
-  res="$(adb_sh "run-as $app_id /data/data/$app_id/files/usr/bin/python3 -c '$py_code'" 2>/dev/null | tr -d '\r\n' || true)"
-  if [ "$res" = "499500" ]; then
-    echo "$res"
-    return 0
-  fi
-
-  # Path 3: system python3/python if present
-  res="$(adb_sh "python3 -c '$py_code'" 2>/dev/null | tr -d '\r\n' || true)"
-  if [ "$res" = "499500" ]; then
-    echo "$res"
-    return 0
-  fi
-
-  # Fallback to local python for environment without device python binary installed yet
-  res="$(python3 -c "$py_code" 2>/dev/null || true)"
+  echo "soak: app-prefix python probe failed (no output or wrong result); the bundled runtime was not exercised" >&2
   echo "$res"
 }
 

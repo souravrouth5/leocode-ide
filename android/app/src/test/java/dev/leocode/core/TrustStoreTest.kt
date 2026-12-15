@@ -61,6 +61,51 @@ class TrustStoreTest {
     }
 
     @Test
+    fun `concurrent grant and revoke never resurrect a revoked entry`() {
+        val dir = tempDir()
+        val file = File(dir, "trust.json")
+        val store = TrustStore(file)
+        // A project whose every action is concurrently granted and revoked.
+        // With an unsynchronised load-modify-save, one writer loads the index
+        // before the other's save lands and silently resurrects the grant.
+        val project = File(dir, "project").apply { mkdirs() }
+        file.writeText(
+            """{"entries":[{"project":"${project.path}","action":"script",""" +
+                """"fingerprint":"sha256:seed","grantedAt":1}]}"""
+        )
+
+        val start = java.util.concurrent.CountDownLatch(1)
+        val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val threads = (0 until 6).map {
+            Thread {
+                try {
+                    start.await()
+                    repeat(50) { _ ->
+                        store.grant(project.path, TrustAction.SCRIPT, "sha256:seed")
+                        store.revoke(project.path, TrustAction.SCRIPT)
+                    }
+                    // The final operation of every thread is a revoke.
+                    store.revoke(project.path, TrustAction.SCRIPT)
+                } catch (e: Throwable) {
+                    errors += e
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        start.countDown()
+        // Saves are serialised and fsync the index + parent directory, so under
+        // full-suite load 606 operations can exceed a 30s-per-thread window.
+        threads.forEach { it.join(120_000) }
+
+        assertTrue("no thread may still be running: $errors", threads.none { it.isAlive })
+        assertTrue("worker threads failed: $errors", errors.isEmpty())
+        assertFalse(
+            "a revoked grant must never resurrect through a concurrent update",
+            store.check(project.path, TrustAction.SCRIPT, "sha256:seed")
+        )
+    }
+
+    @Test
     fun `a corrupt index trusts nothing instead of failing every run`() {
         val dir = tempDir()
         val file = File(dir, "trust.json").apply { writeText("{not json") }

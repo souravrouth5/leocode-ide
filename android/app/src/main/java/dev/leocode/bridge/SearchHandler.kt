@@ -91,7 +91,10 @@ class SearchHandler(
                 SearchDone(result.count, result.truncated)
             )
         } finally {
-            active.remove(searchId)
+            // Conditional remove (L-5): only drop the registry entry if it is
+            // still this search's flag. A late finally must not delete a newer
+            // search that reused the id, or that search could not be cancelled.
+            active.remove(searchId, flag)
         }
     }
 
@@ -105,7 +108,10 @@ class SearchHandler(
             ?: throw BridgeException(ErrorCode.E_BAD_ENVELOPE, "searchId is required")
         val flag = active[searchId]
         flag?.set(true)
-        active.remove(searchId)
+        // Clean up the registry entry too, but only our own flag's entry: if the
+        // owner finished and a newer search reused the id in between, removing
+        // by key alone would delete the newer search's entry (L-5).
+        if (flag != null) active.remove(searchId, flag)
         return json.encodeToJsonElement(
             SearchCancelReply.serializer(),
             SearchCancelReply(cancelled = flag != null)

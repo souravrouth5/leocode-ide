@@ -3,7 +3,8 @@
 **Document ID:** LEO-REP-029  
 **Task:** Task 29 (Hardening tests and the 0.1 decision)  
 **Date:** 2026-11-23  
-**Status:** COMPLETE — Formal Release Assessment  
+**Last updated:** 2026-12-12 — verdict and §4 matrix re-baselined for commit `d60e85f` (Phase E rebuild, Tasks 30–33, the 2026-12-12 triage fixes and gate 9). §1–§3 stand as written on 2026-11-23.  
+**Status:** COMPLETE — Formal Release Assessment (verdict re-issued 2026-12-12)  
 **Author:** Quality & Hardening Agent  
 **Target Release:** `v0.1.0`  
 
@@ -14,7 +15,8 @@
 This report establishes the comprehensive, evidence-based release assessment for LeoCode v0.1.0.
 Every finding is backed by automated tests, device telemetry across reference devices D1 (Android 9 / API 28) and D2 (Android 15 / API 35), and repeatable scripts committed to the repository.
 
-### Formal Verdict: **GO for v0.1.0 Release**
+### Formal Verdict: **GO for v0.1.0 Release** — conditional
+*(Re-issued 2026-12-12; see §6 for the conditions: owner actions M-2/M-3/M-4, a green CI run on the release commit, and the `v0.1.0` tag itself.)*
 *(Distribution via GitHub Releases, direct APK download, and in-app self-updater)*
 
 Key verified highlights:
@@ -144,8 +146,10 @@ The table below unifies verification evidence across all implementation phases:
 | **Phase H (T27)**| 3-step onboarding, diagnostics screen, redaction | **PASS** | **PASS** | Device report sharing verified |
 | **Release (T28)**| R8 shrinking, release signing, CycloneDX SBOM | **PASS** | **PASS** | Verified with `v0.1.0-rc1` through `rc5` |
 | **Self-Update** | Ed25519 signed manifest, system installer handoff | **PASS** | **PASS** | Anonymous public `rc` channel updates |
-| **Hardening (T29)**| A11y audit, soak script, memory & frame budgets | **PASS** | **PASS** | Verified via automated suite & telemetry |
-| **Root Mode** | Tasks 17–18 (`su` root shell) | N/A (unrooted) | **BLOCKED** | D2 has no `su`; deferred to post-0.1 |
+| **Hardening (T29)**| A11y audit, soak script, memory & frame budgets | **PASS** | **PASS** | Verified via automated suite & telemetry; instrumented suite added 2026-12-12 (gate 9) |
+| **Phase E (T17–T18)**| Root mode: `su` detection, opt-in toggle, root PTY, Run as root | **PASS** (rows E-01, E-02, E-10, E-13) | **PASS** (rows E-00…E-19) | Rebuilt and hardened in B1–B6; verified 2026-11-24 on rc10/rc11 (D2 Magisk 31.1, D1 unrooted reference) |
+| **Phase G (T30–T33)**| `LanguageProvider`, Python runner, REPL + pip, editor + project template | **PASS** (M-1 parity, rc13, 2026-11-28) | **PASS** | Interactive stdin, tappable tracebacks, dedent, snippets, compatibility sheet |
+| **Triage (2026-12-12)**| S-15, S-16, L-06 fixes; `androidTest` suite (gate 9) | **PASS** — gate 9: 9 tests, 0 failures | gate 9 not run | S-17/S-18/S-19/S-20/B-15/B-16/L-08/L-15/L-24/W-25/W-30/W-31/W-33/W-38 deferred to 0.2 with written reasons |
 | **Android 10–14**| Intermediate Android OS levels | **UNVERIFIED** | **UNVERIFIED** | Accepted standing gap per D-014 |
 
 ---
@@ -166,6 +170,63 @@ The table below unifies verification evidence across all implementation phases:
 
 ## 6. Formal Go/No-Go Decision
 
-### **Verdict: GO**
+### **Verdict: GO for `v0.1.0`, conditional on the owner actions and one green CI run**
 
-LeoCode v0.1.0 fulfills all required release engineering, security hardening, runtime execution, accessibility, and stability criteria. The product is ready for formal tagging and general developer availability.
+*Re-issued 2026-12-12 against commit `d60e85f`: the Phase E rebuild, Tasks 30–33, the 2026-12-12
+triage fixes and gate 9 are all in this tree.*
+
+LeoCode v0.1.0 fulfills the release engineering, security hardening, runtime execution,
+accessibility and stability criteria assessed in this report, and the caveats that stood on
+2026-11-23 have closed:
+
+1. **Phase E (root mode, Tasks 17–18) is no longer blocked.** Rebuilt and hardened in B1–B6
+   (safe stream timeouts, zero-prompt `root.status`, `root.lost` banners, real root pid tracking and
+   session kill, `root.disable`, lazy `RootOrphanReaper`, `max_phantom_processes`) and verified on
+   D2 (Magisk 31.1, rc10/rc11, rows E-00…E-19) with the unrooted reference rows on D1, 2026-11-24.
+2. **Tasks 30–33 are done and device-verified** — `LanguageProvider` registry, Python run experience
+   (stdin, tappable tracebacks, plain-language summaries), REPL + pip failure classification, Python
+   editor (indent service, snippets), project template and in-app compatibility sheet. M-1 D1 parity
+   closed 2026-11-28 on rc13.
+3. **2026-12-12 triage:** S-15 (parent-directory fsync after the atomic rename), S-16 (atomic-temp
+   hiding plus `ScratchSweeper.sweepAtomicTemps`) and L-06 (`OrphanReaper` group scan, boot-id
+   guard) are fixed and unit/instrumented tested. S-17, S-18, S-19, S-20, B-15, B-16, L-08, L-15,
+   L-24, W-25, W-30, W-31, W-33 and W-38 are deferred to 0.2 with written reasons in `PROGRESS.md`
+   and `docs/REMAINING-WORK-PLAN.md` §4.2; none of them is a go/no-go item.
+4. **Gate 9 (on-device instrumented tests) is no longer an accepted gap.** A minimal
+   `android/app/src/androidTest` suite (Keystore AES-GCM + `FileSecretStore` ciphertext-only, SSH
+   provider SHA-256/Ed25519/passphrase, real shell execution, timeout and directory fsync) runs 9
+   tests with 0 failures on D1 —
+   `docs/device-reports/20261212-gate9-instrumented-D1-11f98015.txt`. CI compiles the source set but
+   has no device job, so it stays a manual pre-release gate. **It has not been run on D2.**
+
+Current gates on this commit:
+
+| Gate | Result |
+|---|---|
+| Android unit tests | **PASS** — 547 tests, 0 failures, 1 skipped |
+| Android lint | **PASS** — 0 errors, 19 warnings (12 baseline-filtered) |
+| Web | **PASS** — 64 test files / 508 tests, typecheck, ESLint, Vite build clean |
+| 16 KB alignment | **PASS** — 2 ELF files (`scripts/check-elf-alignment.sh`) |
+| Release-script tests | **PASS** — 17/17 |
+| D1 smoke | **PASS** — `docs/device-reports/20261212-175302-smoke-11f98015.txt` |
+| Gate 9 (instrumented) | **PASS on D1 only** (9/0); CI compiles, no device job |
+| CI on this commit | **PASS on `d60e85f` — green via manual `workflow_dispatch`** (run [48976052319](https://github.com/souravrouth5/leocode-ide/actions/runs/48976052319), `feat/dec-12`; Web + Python runtime artifact + signed Python runtime release + Android green, signed release skipped by design). **No PR exists** — the PAT lacks `Pull requests: write` (403) and `gh` is not installed — so the PR-triggered run and a green run on the merged release commit remain pending (M-5) |
+| Release tag | **not cut** (M-6) |
+
+The GO is conditional on the owner-side actions, none of which can be closed from the development
+side:
+
+- **M-2** — offline backup of the release keystore and release-signing key (the updater compares
+  signer sets, so the keystore is permanent).
+- **M-3** — signed Python runtime release (Task 24 stays `[-]` until the protected `python-runtime`
+  environment and `RUNTIME_SIGNING_KEY` exist and the release page lists the assets).
+- **M-4** — rotation of the GitHub PAT currently stored in plaintext in `.git/config`.
+- **M-5** — a green CI run on the release commit. CI is already green on `feat/dec-12` (`d60e85f`) via a
+  manual dispatch (run 48976052319), but no PR exists for that branch (the fine-grained PAT lacks
+  `Pull requests: write`, 403), so the merge and a run on the merged/release commit are still missing.
+- **M-6** — the `v0.1.0` tag, the stable-channel manifest, an rc → 0.1.0 in-app update on both phones
+  and a fresh `smoke.sh` run.
+
+Two accepted, non-blocking gaps remain: gate 19 (performance budgets) stays **PARTIAL** on the D1
+cold start (3.0–3.17 s against the 2.5 s budget, measured on debug/non-minified builds; 3666 ms in
+the 2026-12-12 debug smoke), and Android 10–14 have no hardware (D-014).

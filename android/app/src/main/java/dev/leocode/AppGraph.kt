@@ -38,7 +38,10 @@ import dev.leocode.core.TrustStore
 import dev.leocode.core.UpdateChecker
 import dev.leocode.core.UpdateInstaller
 import dev.leocode.core.Workspace
+import dev.leocode.core.language.JavaLanguageProvider
 import dev.leocode.core.language.LanguageRegistry
+import dev.leocode.core.language.NodeLanguageProvider
+import dev.leocode.core.language.PhpLanguageProvider
 import dev.leocode.core.language.PythonLanguageProvider
 import dev.leocode.core.secrets.AndroidSecretCipher
 import dev.leocode.core.secrets.FileSecretStore
@@ -107,7 +110,9 @@ class AppGraph(private val app: Application) {
 
     val childEnv: Map<String, String> = workspace.childEnv()
 
-    val pidFiles = PidFileStore(File(app.filesDir, RUN_DIR))
+    val pidFiles = PidFileStore(File(app.filesDir, RUN_DIR)) { message ->
+        android.util.Log.w("LeoCode", message)
+    }
 
     // ------------------------------------------------------------ session count
     //
@@ -262,7 +267,7 @@ class AppGraph(private val app: Application) {
         log = { android.util.Log.i("LeoCodeRoot", it) }
     )
     private val procHandler = ProcHandler(workspace, jail, supervisor, activeRoot, json, rootManager)
-    private val terminalHandler = TermHandler(workspace, jail, childEnv, terminals, json, rootManager)
+    private val terminalHandler = TermHandler(workspace, jail, childEnv, terminals, activeRoot, json, rootManager)
     private val runtimeHandler = RuntimeHandler(
         app,
         workspace,
@@ -280,7 +285,18 @@ class AppGraph(private val app: Application) {
 
     /** Language providers (Task 30, D-017). */
     val languageRegistry = LanguageRegistry(
-        listOf(PythonLanguageProvider(workspace))
+        listOf(
+            PythonLanguageProvider(workspace),
+            NodeLanguageProvider(
+                workspace,
+                extraEnv = mapOf(
+                    "HOME" to workspace.home.absolutePath,
+                    "npm_config_cache" to File(workspace.home, ".npm").absolutePath
+                )
+            ),
+            PhpLanguageProvider(workspace),
+            JavaLanguageProvider(workspace)
+        )
     )
 
     private val languageHandler = LanguageHandler(
@@ -388,10 +404,14 @@ class AppGraph(private val app: Application) {
     fun runningCount(): Int = synchronized(countLock) { terminalCount + processCount }
 
     /**
-     * Kill process groups recorded by a previous app process. Called once from
-     * [LeoApp.onCreate], before any new session can be started.
+     * Kill process groups recorded by a previous app process. Called from
+     * [LeoApp.onCreate] on a background thread; [skipPidFilesNewerThan] protects
+     * sessions this run has already started.
      */
-    fun reapOrphans(): Int = runCatching { OrphanReaper(pidFiles).reap() }.getOrDefault(0)
+    fun reapOrphans(skipPidFilesNewerThan: Long = 0L): Int =
+        runCatching {
+            OrphanReaper(pidFiles, skipPidFilesNewerThan = skipPidFilesNewerThan).reap()
+        }.getOrDefault(0)
 
     /**
      * Drop WebView listeners and keep the sessions running. Used when the Activity
