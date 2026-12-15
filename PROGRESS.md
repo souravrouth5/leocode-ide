@@ -134,11 +134,31 @@ Java and Node succeeded and all three execute as the app UID (`node-ok 3`, `npm 
 `php-ok 3`, `java-ok 3`) — evidence
 [`docs/device-reports/20261215-runtimes-poco.txt`](docs/device-reports/20261215-runtimes-poco.txt).
 A device-only shebang defect (`#!/usr/bin/env` → `#!/system/bin/env`) was caught by the Poco proof
-and fixed before publishing. Still pending: D1 (API 28) multi-runtime pass; Task 24's signed
-Python-runtime GitHub release remains owner-pending (M-3) and is unrelated to these packages.
+and fixed before publishing. The D1 (API 28) pass and the Task 24 secret setup followed the
+same day — see the D1 paragraph below; the signed Python-runtime publish itself lands with CI.
 Gates on this tree: Android 617 unit tests (0 failures, 1 skipped) + `lintDebug` + `assembleDebug`;
 web typecheck/lint clean, full suite green after fixing two pre-existing dirty-tree test breaks
 (`gitStore.test.ts` mock signatures, `CompatibilityView` template seeds vs the H-1 skip behaviour).
+
+**D1 multi-runtime pass (2026-12-15, debug build in-place):** on the Redmi Note 7S
+(Android 9 / API 28) all four runtimes were installed in-app (Python had to be reinstalled —
+`usr/` was empty) and executed as the app UID, including in the app terminal
+(`python3`, `node`, `npm`, `php`, `java` all OK); instrumented suite re-run green (9/9);
+debug cold start 4488 ms (gate 19 unchanged). Two D1-only defects found and fixed: (1) a
+coinstalled Termux (`/data/data/com.termux`, 0700, other UID) makes Termux-built OpenSSL fail
+with EACCES on its compiled-in config path, killing `node -e`/`npm` — fixed with
+`OPENSSL_CONF=/dev/null` in `Workspace.childEnv`, the Node/PHP provider envs and the signed
+node/php manifest envs (allowlisted in `ChildEnv`); (2) in a combined terminal
+`LD_LIBRARY_PATH`, CPython's `libsqlite3.so` (session APIs stripped) shadows Termux
+SQLite 3.55 and Node/PHP fail to link — fixed by ordering runtime lib dirs before `usr/lib`
+(Python unaffected: renamed `*_python.so` libs; verified all four in the D1 terminal).
+CI on `f9ad98b` also exposed two environment-sensitive breaks, both fixed in the follow-up:
+`RootManagerTest.isRootPidAlive` used a 56789-tick start time that exceeds a fresh CI
+runner's uptime (now 100 ticks), and `build-python-launcher.sh` now pins `$NDK_VERSION` when
+set so the byte-exact launcher check is runner-image independent. Evidence:
+[`docs/device-reports/20261215-runtimes-d1.txt`](docs/device-reports/20261215-runtimes-d1.txt).
+Task 24: the `python-runtime` environment secret (`RUNTIME_SIGNING_KEY`) is now set from the
+offline key; the signed publish is verified with the CI run on the follow-up commit.
 
 ### Review fixes (Phase B/C analysis, 2026-11-14)
 

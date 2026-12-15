@@ -127,6 +127,7 @@ class PhpLanguageProviderTest {
             File(File(prefix, "etc"), "php").absolutePath,
             plan.env["PHPRC"]
         )
+        assertEquals("/dev/null", plan.env["OPENSSL_CONF"])
         assertEquals(workspace.tmp.absolutePath, plan.env["TMPDIR"])
         assertNull(plan.env["PYTHONHOME"])
     }

@@ -266,18 +266,28 @@ then **M-6 `v0.1.0`** (tag on `main`, stable-channel manifest, rc5 → 0.1.0 in-
 merge is pending — but no green CI run is claimed for the release commit, so get one before tagging
 (the green run 48976052319 is on `feat/dec-12`, not on the merged `main`/release commit).
 
-**Multi-runtime addition (2026-12-15, uncommitted in the working tree on top of the Dec-12
-triage changes):** Node.js 26.15.0, PHP 8.5.13 and OpenJDK 21.0.13.1 were added as
-`LanguageProvider`s (D-019) with signed Termux-derived packages on the `runtimes-v1` GitHub
-prerelease; the installer now uses per-runtime prefixes (`files/runtimes/<id>`, Python keeps
-`usr/`). All three were installed in-app and executed on D2 with the locally built signed
-`0.1.0-rc16` APK (`dist/release/leocode-1016.apk`); evidence:
+**Multi-runtime addition (2026-12-15, committed as `f9ad98b` plus follow-up fixes):** Node.js
+26.15.0, PHP 8.5.13 and OpenJDK 21.0.13.1 were added as `LanguageProvider`s (D-019) with signed
+Termux-derived packages on the `runtimes-v1` GitHub prerelease; the installer now uses
+per-runtime prefixes (`files/runtimes/<id>`, Python keeps `usr/`). All three were installed
+in-app and executed on D2 with the locally built signed `0.1.0-rc16` APK
+(`dist/release/leocode-1016.apk`); evidence:
 [`docs/device-reports/20261215-runtimes-poco.txt`](device-reports/20261215-runtimes-poco.txt),
-packaging design: [`docs/reports/runtimes-packaging.md`](reports/runtimes-packaging.md). D1
-(API 28) has not run the new runtimes yet, and M-2/M-3/M-4/M-6 above are unchanged. Two
-pre-existing dirty-tree test breaks were repaired along the way (`GitEngineTest.ChannelLine`,
-`RootManagerTest` boot-id expectation, `gitStore.test.ts` mocks, `CompatibilityView` template
-seeds) plus a load-flaky `TrustStoreTest` join timeout.
+packaging design: [`docs/reports/runtimes-packaging.md`](reports/runtimes-packaging.md).
+**D1 pass done the same day** (debug build of the same tree, in-place over the previous debug
+install): Python/Node/PHP/Java all installed in-app and executed, including in the terminal;
+instrumented suite re-run green (9/9). Two D1-only defects were found and fixed: a coinstalled
+Termux (0700, other UID) breaks Node via OpenSSL's compiled-in config path — fixed with
+`OPENSSL_CONF=/dev/null` in the terminal/provider/manifest envs — and CPython's
+`libsqlite3.so` shadows Termux's in a combined `LD_LIBRARY_PATH` — fixed by ordering runtime
+lib dirs before `usr/lib`. Evidence:
+[`docs/device-reports/20261215-runtimes-d1.txt`](device-reports/20261215-runtimes-d1.txt).
+M-3: the `python-runtime` environment already existed and `RUNTIME_SIGNING_KEY` has now been
+set from the local offline key; the signed publish lands with the CI run dispatched for the
+follow-up commit. M-2/M-4/M-6 above are unchanged. Pre-existing dirty-tree test breaks were
+repaired along the way (`GitEngineTest.ChannelLine`, `RootManagerTest` boot-id/uptime
+expectations, `gitStore.test.ts` mocks, `CompatibilityView` template seeds) plus a load-flaky
+`TrustStoreTest` join timeout and an NDK pin in `build-python-launcher.sh` for CI determinism.
 
 ## Traps that cost time (read before debugging a "network" failure)
 

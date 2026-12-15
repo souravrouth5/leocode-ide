@@ -54,6 +54,7 @@ class PhpLanguageProvider(
             "/system/xbin"
         ).joinToString(":"),
         "LD_LIBRARY_PATH" to File(prefix, "lib").absolutePath,
+        "OPENSSL_CONF" to "/dev/null",
         "PHPRC" to File(File(prefix, "etc"), "php").absolutePath,
         "TMPDIR" to workspace.tmp.absolutePath
     ) + extraEnv

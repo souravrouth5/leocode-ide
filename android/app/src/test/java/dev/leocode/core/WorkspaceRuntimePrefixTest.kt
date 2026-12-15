@@ -73,13 +73,15 @@ class WorkspaceRuntimePrefixTest {
         )
         assertEquals(javaHome.absolutePath, env["JAVA_HOME"])
         assertEquals(
+            // Runtime libs come before usr/lib so Termux libsqlite3 shadows
+            // CPython's stripped copy for Node/PHP (see Workspace.childEnv).
             listOf(
-                File(workspace.usr, "lib").absolutePath,
                 File(nodePrefix, "lib").absolutePath,
                 File(phpPrefix, "lib").absolutePath,
                 File(javaPrefix, "lib").absolutePath,
                 File(javaHome, "lib").absolutePath,
-                File(javaHome, "lib/server").absolutePath
+                File(javaHome, "lib/server").absolutePath,
+                File(workspace.usr, "lib").absolutePath
             ).joinToString(":"),
             env["LD_LIBRARY_PATH"]
         )
@@ -88,5 +90,6 @@ class WorkspaceRuntimePrefixTest {
             File(workspace.usr, "etc/ca-certificates.pem").absolutePath,
             env["SSL_CERT_FILE"]
         )
+        assertEquals("/dev/null", env["OPENSSL_CONF"])
     }
 }

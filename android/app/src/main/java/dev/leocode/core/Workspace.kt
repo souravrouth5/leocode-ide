@@ -74,18 +74,24 @@ class Workspace(rootDir: File) {
             ).joinToString(":"),
             // Installed runtimes (D-006): the launcher dlopen()s libpython from usr/lib
             // and OpenSSL reads the bundled CA file. Harmless when usr/ is empty.
-            // The extra runtime lib dirs are likewise harmless while absent;
-            // provider/manifest envs override these for per-runtime runs.
+            // Runtime lib dirs come BEFORE usr/lib: CPython ships its own
+            // libsqlite3.so (session APIs stripped) which shadows the Termux
+            // 3.55 ones Node/PHP link against. Python is unaffected — its
+            // libraries are renamed *_python.so and found regardless of order
+            // (verified on D1: python3/sqlite3/ssl, node, php, java all run).
             "PYTHONHOME" to usr.absolutePath,
             "LD_LIBRARY_PATH" to listOf(
-                File(usr, "lib").absolutePath,
                 File(nodePrefix, "lib").absolutePath,
                 File(phpPrefix, "lib").absolutePath,
                 File(javaPrefix, "lib").absolutePath,
                 File(javaHome, "lib").absolutePath,
-                File(javaHome, "lib/server").absolutePath
+                File(javaHome, "lib/server").absolutePath,
+                File(usr, "lib").absolutePath
             ).joinToString(":"),
             "SSL_CERT_FILE" to File(usr, "etc/ca-certificates.pem").absolutePath,
+            // Termux-built OpenSSL defaults to a com.termux config path; /dev/null
+            // keeps a coinstalled Termux (0700, another UID) from breaking Node/PHP.
+            "OPENSSL_CONF" to "/dev/null",
             "JAVA_HOME" to javaHome.absolutePath,
             "TERM" to "xterm-256color",
             "LANG" to "en_US.UTF-8",

@@ -18,7 +18,13 @@ out="$root/android/app/src/main/assets/runtime/python3-launcher"
 ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [ -z "$ndk" ]; then
   sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"
-  ndk="$(find "$sdk/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1)"
+  # CI pins the NDK via NDK_VERSION; prefer it over whatever else is installed
+  # so the byte-exact --check does not depend on the runner image's extras.
+  if [ -n "${NDK_VERSION:-}" ] && [ -d "$sdk/ndk/$NDK_VERSION" ]; then
+    ndk="$sdk/ndk/$NDK_VERSION"
+  else
+    ndk="$(find "$sdk/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1)"
+  fi
 fi
 if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
   echo "error: Android NDK not found; set ANDROID_NDK_HOME" >&2

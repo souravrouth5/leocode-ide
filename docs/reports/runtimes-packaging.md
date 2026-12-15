@@ -139,4 +139,13 @@ anonymously (HTTP 200, content-lengths match the table above):
    signed-manifest flow, and executed as the app UID — including `bin/npm`
    through the `#!/system/bin/env node` shebang (`npm --version` → 12.2.3).
    Evidence: `docs/device-reports/20261215-runtimes-poco.txt`. D1 (API 28)
-   has not run these runtimes yet.
+   pass done 2026-12-15 (`docs/device-reports/20261215-runtimes-d1.txt`):
+   all runtimes installed in-app and executed, including via the terminal.
+5. **Termux coexistence (found on D1).** Where Termux itself is installed
+   (`/data/data/com.termux`, 0700, another UID), Termux-built OpenSSL dies with
+   EACCES on its compiled-in config path (`node -e`/`npm` exit 13; `--version`
+   still works). Node/PHP manifest envs therefore set `OPENSSL_CONF=/dev/null`
+   (providers and the terminal env do the same). The terminal
+   `LD_LIBRARY_PATH` also orders runtime lib dirs before Python's `usr/lib`:
+   CPython's `libsqlite3.so` lacks the session symbols Node/PHP need from
+   Termux SQLite 3.55 (Python itself is unaffected — renamed `*_python.so`).

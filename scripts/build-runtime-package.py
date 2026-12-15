@@ -485,11 +485,13 @@ ENV_EXTRA = {
     "node": {
         "LD_LIBRARY_PATH": "{{prefix}}/lib",
         "SSL_CERT_FILE": "{{prefix}}/etc/tls/cert.pem",
+        "OPENSSL_CONF": "/dev/null",
         "NODE_PATH": "{{prefix}}/lib/node_modules",
     },
     "php": {
         "LD_LIBRARY_PATH": "{{prefix}}/lib",
         "SSL_CERT_FILE": "{{prefix}}/etc/tls/cert.pem",
+        "OPENSSL_CONF": "/dev/null",
         "PHPRC": "{{prefix}}/etc/php",
     },
     "java": {

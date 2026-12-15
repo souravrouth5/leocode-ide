@@ -26,7 +26,8 @@
     "TMPDIR": "{{tmp}}",
     "LD_LIBRARY_PATH": "{{prefix}}/lib",
     "SSL_CERT_FILE": "{{prefix}}/etc/tls/cert.pem",
-    "PHPRC": "{{prefix}}/etc/php"
+    "PHPRC": "{{prefix}}/etc/php",
+    "OPENSSL_CONF": "/dev/null"
   },
   "healthCheck": {
     "argv": [

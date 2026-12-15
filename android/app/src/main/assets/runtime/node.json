@@ -28,7 +28,8 @@
     "TMPDIR": "{{tmp}}",
     "LD_LIBRARY_PATH": "{{prefix}}/lib",
     "SSL_CERT_FILE": "{{prefix}}/etc/tls/cert.pem",
-    "NODE_PATH": "{{prefix}}/lib/node_modules"
+    "NODE_PATH": "{{prefix}}/lib/node_modules",
+    "OPENSSL_CONF": "/dev/null"
   },
   "healthCheck": {
     "argv": [

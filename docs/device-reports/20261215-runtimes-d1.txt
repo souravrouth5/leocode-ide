@@ -1,0 +1,52 @@
+LeoCode multi-runtime device verification — D1 Redmi Note 7S (11f98015, Android 9 / API 28)
+Date: 2026-12-15
+Builds: debug APK (app-debug.apk, signer a4dd4848…) installed in-place over the previous
+debug build (data preserved); release rc16 (dist/release/leocode-1016.apk, signer
+2b294e12…) is signature-incompatible with the pre-existing debug install, so D1 ran the
+debug build of the same tree. D2 (release rc16) already proved the release path.
+Screenshots: 20261215-runtimes-d1/d1-runtimes.png, d1-terminal-all.png
+
+== Cold start (debug build, am start -W) ==
+ThisTime: 4488 ms (debug/non-minified; release budget gate 19 stays PARTIAL, cf. rc3 3175 ms)
+Logcat during launch: no Uncaught/FATAL lines (the historic Chrome-80 null.style note did
+not reproduce).
+
+== In-app installs (Runtimes tab) ==
+Python 3.14.10   -> INSTALLED (was missing in usr/; downloaded from python.org)
+Node.js 26.15.0  -> INSTALLED (runtimes-v1 GitHub release)
+PHP 8.5.13       -> INSTALLED
+Java 21.0.13.1   -> INSTALLED
+Markers present for all four (.leocode-runtime.json, versionCodes 31410/261500/80513/2100131).
+
+== Execution as app UID (run-as, provider-style env) ==
+Python 3.14.10, python-ok 3 (sqlite3/ssl import OK)
+PHP 8.5.13 (cli), php-ok 3
+OpenJDK 21.0.13.1, java Main.java (single-file) -> java-ok 3
+Node: BROKEN without OPENSSL_CONF (see below), FIXED with OPENSSL_CONF=/dev/null.
+
+== Defect 1: Termux coexistence breaks Node (fixed) ==
+D1 has Termux installed (/data/data/com.termux, 0700, another UID). Termux-built OpenSSL
+defaults to OPENSSLDIR=/data/data/com.termux/files/usr/etc/tls; fopen(openssl.cnf) ->
+EACCES -> "node: OpenSSL configuration error ... exit=13" for node -e / npm (plain
+--version worked). D2 has no Termux dir (ENOENT is tolerated), which is why this only
+shows on D1. Fix: OPENSSL_CONF=/dev/null in Workspace.childEnv + Node/PHP provider envs
+(+ node/php runtime manifest envs, re-signed) and OPENSSL_CONF allowlisted in ChildEnv.
+
+== Defect 2: terminal LD_LIBRARY_PATH collision (fixed) ==
+With every runtime lib dir in the terminal LD_LIBRARY_PATH (usr/lib first), Node/PHP died
+at load: CANNOT LINK EXECUTABLE "node": cannot locate symbol "sqlite3session_create"
+(CPython ships its own libsqlite3.so without session APIs, shadowing Termux 3.55).
+Fix: order runtime lib dirs before usr/lib (Python unaffected — renamed *_python.so libs).
+Verified in the app terminal (CDP key input): python3 --version -> Python 3.14.10;
+node --version -> v26.15.0; node -e -> term-node-ok; npm --version -> 12.2.3;
+php -r -> term-php-ok; java --version -> openjdk 21.0.13.1.
+
+== Instrumented tests (gate 9) on this build ==
+am instrument -w dev.leocode.test/androidx.test.runner.AndroidJUnitRunner
+OK (9 tests)
+
+== CI notes (run 49509856271 on f9ad98b) ==
+Android job: RootManagerTest.isRootPidAlive failed — fake startTime 56789 ticks (9.5 min)
+exceeds a fresh CI runner's uptime, tripping the L-06 legacy-boot guard. Test now uses
+100 ticks. Python job: launcher --check picked a non-CI NDK on the runner image; the
+script now pins $NDK_VERSION when set. Both fixed in the follow-up commit.

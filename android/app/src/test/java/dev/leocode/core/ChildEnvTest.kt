@@ -46,4 +46,10 @@ class ChildEnvTest {
 
         assertEquals(mapOf("TERM" to "xterm"), env)
     }
+
+    @Test
+    fun `openssl conf is allowlisted for Termux-built runtimes`() {
+        val env = ChildEnv.build(mapOf("OPENSSL_CONF" to "/dev/null"))
+        assertEquals("/dev/null", env["OPENSSL_CONF"])
+    }
 }

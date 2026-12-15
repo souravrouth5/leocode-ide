@@ -17,6 +17,7 @@ object ChildEnv {
         "VIRTUAL_ENV",
         "LD_LIBRARY_PATH",
         "SSL_CERT_FILE",
+        "OPENSSL_CONF",
         "TERM",
         "LANG",
         "PWD",

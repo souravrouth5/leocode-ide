@@ -109,6 +109,7 @@ class NodeLanguageProviderTest {
             plan.env["NODE_PATH"]
         )
         assertEquals(workspace.tmp.absolutePath, plan.env["TMPDIR"])
+        assertEquals("/dev/null", plan.env["OPENSSL_CONF"])
         assertEquals("1", plan.env["EXTRA"])
     }
 

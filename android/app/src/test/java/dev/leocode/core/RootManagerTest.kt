@@ -695,7 +695,9 @@ class RootManagerTest {
         val prefs = FakeRootPrefs(enabled = true)
         val runner = object : RootManager.ShellRunner {
             var exitCode = 0
-            var output = "56789"
+            // Start time 100 ticks: safely below any plausible host uptime, so the
+            // legacy-record boot guard in isSameBoot cannot reject it on a fresh CI runner.
+            var output = "100"
             val commands = mutableListOf<List<String>>()
 
             override fun run(command: List<String>, timeoutMs: Long): RootManager.ShellResult {
@@ -712,7 +714,7 @@ class RootManagerTest {
         )
         manager.markGranted()
 
-        val rp = RootManager.RootPid(1234, 56789L)
+        val rp = RootManager.RootPid(1234, 100L)
 
         // Matching start time and alive: exactly one su command
         assertTrue(manager.isRootPidAlive(rp))

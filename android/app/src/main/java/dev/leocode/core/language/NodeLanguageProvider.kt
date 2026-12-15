@@ -53,6 +53,7 @@ class NodeLanguageProvider(
             "PATH" to listOf(File(prefixDir, "bin").absolutePath, "/system/bin", "/system/xbin")
                 .joinToString(":"),
             "LD_LIBRARY_PATH" to lib.absolutePath,
+            "OPENSSL_CONF" to "/dev/null",
             "NODE_PATH" to File(lib, "node_modules").absolutePath,
             "TMPDIR" to workspace.tmp.absolutePath
         ) + extraEnv
